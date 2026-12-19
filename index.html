@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#050507">
+  <title>SilkFlow — Make every frame flow like silk</title>
+  <meta name="description" content="SilkFlow is an open-source, in-browser motion lab. Import an MP4, add optical-flow frame interpolation and cinematic motion blur, and export at 60, 120 or 240 fps — nothing leaves your device.">
+  <meta name="author" content="renderfox5213">
+  <meta property="og:title" content="SilkFlow — Make every frame flow like silk">
+  <meta property="og:description" content="Open-source frame interpolation and motion blur in your browser. Built by renderfox5213.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://github.com/renderfox5213/silkflow">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="preload" href="./assets/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+
+  <!-- ── SVG icon sprite ─────────────────────────────────────────────────── -->
+  <svg class="svg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <linearGradient id="g-mark" x1="5" y1="26" x2="27" y2="7" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#f1e3cf"/>
+        <stop offset=".52" stop-color="#e3c69b"/>
+        <stop offset="1" stop-color="#b89464"/>
+      </linearGradient>
+    </defs>
+    <symbol id="i-mark" viewBox="0 0 32 32">
+      <rect x="1.25" y="1.25" width="29.5" height="29.5" rx="9.25" fill="#0c0c12" stroke="rgba(255,255,255,.2)" stroke-width="1"/>
+      <path d="M6.2 22C9.8 10.6 15.6 9.3 25.6 14.7" fill="none" stroke="url(#g-mark)" stroke-width="2.7" stroke-linecap="round"/>
+      <path d="M6.6 16.9C10.4 9.5 15.8 9.7 22.4 12.2" fill="none" stroke="url(#g-mark)" stroke-width="1.55" stroke-linecap="round" opacity=".72"/>
+      <circle cx="25.6" cy="14.7" r="1.9" fill="#ffe3c2"/>
+    </symbol>
+    <symbol id="i-github" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M4.5 12h14M12.5 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24">
+      <path d="M7 17 17 7M8.5 7H17v8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24">
+      <path d="M7.5 5.2v13.6L19 12 7.5 5.2Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24">
+      <rect x="6.5" y="5" width="3.8" height="14" rx="1.2" fill="currentColor"/>
+      <rect x="13.7" y="5" width="3.8" height="14" rx="1.2" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <rect x="4.5" y="10.2" width="15" height="10.3" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M8.2 10.2V7.8a3.8 3.8 0 0 1 7.6 0v2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      <circle cx="12" cy="15.3" r="1.35" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24">
+      <path d="M12 2.8c.6 4.9 2.3 6.6 7.2 7.2-4.9.6-6.6 2.3-7.2 7.2-.6-4.9-2.3-6.6-7.2-7.2 4.9-.6 6.6-2.3 7.2-7.2Z" fill="currentColor"/>
+      <path d="M18.4 15.2c.26 2.05.95 2.74 3 3-2.05.26-2.74.95-3 3-.26-2.05-.95-2.74-3-3 2.05-.26 2.74-.95 3-3Z" fill="currentColor" opacity=".65"/>
+    </symbol>
+    <symbol id="i-split" viewBox="0 0 24 24">
+      <rect x="3.5" y="5" width="17" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M9.2 12H6.8M7.8 10.6 6.4 12l1.4 1.4M14.8 12h2.4M16.2 10.6 17.6 12l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="m5 12.5 4.6 4.6L19 6.8" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24">
+      <path d="M3.5 7.3A2.3 2.3 0 0 1 5.8 5h3.5l2 2.2h7A2.2 2.2 0 0 1 20.5 9.4v7.3a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V7.3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-crossfade" viewBox="0 0 24 24">
+      <circle cx="9" cy="12" r="5.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <circle cx="15" cy="12" r="5.6" fill="currentColor" opacity=".42"/>
+      <circle cx="15" cy="12" r="5.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+    </symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24">
+      <path d="M3 8.2c3.2 0 4.6-2.4 8.2-2.4 3.4 0 4.6 2.6 9.8 2.6M3 15.8c3.2 0 4.6-2.4 8.2-2.4 3.4 0 4.6 2.6 9.8 2.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="m17.4 13 2.9 2.8-2.9 2.9M17.4 5 20.3 7.8l-2.9 2.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
+      <circle cx="6.2" cy="8.2" r="1.6" fill="currentColor"/>
+      <circle cx="10.8" cy="13.4" r="1.6" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-trail" viewBox="0 0 24 24">
+      <circle cx="16.2" cy="12" r="4.4" fill="currentColor"/>
+      <circle cx="10.6" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".62"/>
+      <circle cx="6.1" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".34"/>
+    </symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24">
+      <path d="M4 7h10M18 7h2M4 17h2M10 17h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <circle cx="8" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    </symbol>
+    <symbol id="i-film" viewBox="0 0 24 24">
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    </symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24">
+      <path d="M13.2 2.8 5 13.5h5.6L9.8 21.2 18.5 10h-5.9l.6-7.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
+
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- ── Navigation ──────────────────────────────────────────────────────── -->
+  <header class="site-nav" id="site-nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top" aria-label="SilkFlow — back to top">
+        <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"/></svg>
+        <span class="brand-name">SilkFlow</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#modes">Modes</a>
+        <a href="#craft">How it works</a>
+      </nav>
+      <div class="nav-actions">
+        <span class="nav-badge">v1.0 · MIT</span>
+        <a class="btn btn-quiet btn-nav nav-github" href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer" aria-label="SilkFlow on GitHub">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+          <span class="nav-github-label">GitHub</span>
+        </a>
+        <a class="btn btn-primary btn-nav" href="./studio.html">
+          <span>Open Studio</span>
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+
+    <!-- ── Hero ──────────────────────────────────────────────────────────── -->
+    <section class="hero" id="hero" aria-labelledby="hero-title">
+      <canvas class="hero-canvas" id="dot-field" aria-hidden="true"></canvas>
+      <div class="hero-spotlight" id="hero-spotlight" aria-hidden="true"></div>
+      <div class="hero-vignette" aria-hidden="true"></div>
+
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow hero-eyebrow">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            Open-source motion lab
+            <span class="eyebrow-sep" aria-hidden="true">/</span>
+            <span class="eyebrow-soft">by renderfox5213</span>
+          </p>
+          <h1 class="hero-title" id="hero-title">
+            Motion,<br>
+            <em>made effortless.</em>
+          </h1>
+          <p class="hero-lede">
+            Turn 30 fps into liquid-smooth 120. SilkFlow rebuilds the frames in between with
+            optical-flow interpolation and cinematic shutter blur — right in your browser,
+            with nothing uploaded.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="./studio.html">
+              Open the studio
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+            </a>
+            <a class="btn btn-glass btn-lg" href="./studio.html?demo=1">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>
+              <span>Try a demo clip</span>
+            </a>
+            <a class="btn btn-text btn-lg" href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+              <span>Star on GitHub</span>
+              <svg class="icon icon-sm icon-dim" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+            </a>
+          </div>
+
+          <ul class="hero-stats" aria-label="SilkFlow highlights">
+            <li>
+              <strong>100%</strong>
+              <span>local &amp; private</span>
+            </li>
+            <li>
+              <strong>WebGL2</strong>
+              <span>real-time engine</span>
+            </li>
+            <li>
+              <strong>0</strong>
+              <span>uploads, ever</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="hero-hint" aria-hidden="true">
+          <span class="hero-hint-dot"></span>
+          <div>
+            <strong>Live dot field</strong>
+            <span>Move your cursor through the silk. Click to send a ripple.</span>
+          </div>
+        </div>
+
+        <a class="scroll-cue" href="#features" aria-label="Scroll to features">
+          <span class="scroll-line" aria-hidden="true"></span>
+          <span>Scroll to explore</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- ── Feature ticker ────────────────────────────────────────────────── -->
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <div class="ticker-group">
+          <span>30 → 60 → 120 → 240 fps</span><i>✦</i>
+          <span>Optical-flow blur</span><i>✦</i>
+          <span>Shutter 180°</span><i>✦</i>
+          <span>Runs in your browser</span><i>✦</i>
+          <span>Zero uploads</span><i>✦</i>
+          <span>Open source · MIT</span><i>✦</i>
+        </div>
+        <div class="ticker-group">
+          <span>30 → 60 → 120 → 240 fps</span><i>✦</i>
+          <span>Optical-flow blur</span><i>✦</i>
+          <span>Shutter 180°</span><i>✦</i>
+          <span>Runs in your browser</span><i>✦</i>
+          <span>Zero uploads</span><i>✦</i>
+          <span>Open source · MIT</span><i>✦</i>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Features ──────────────────────────────────────────────────────── -->
+    <section class="features section" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <header class="section-head" data-reveal>
+          <p class="kicker"><span>01</span> Inside the studio</p>
+          <div class="section-head-row">
+            <h2 id="features-title">A full retime suite, <em>zero installs.</em></h2>
+            <p class="section-lede">
+              SilkFlow Studio is a dedicated workspace with a precision viewer, frame transport and
+              an inspector built for cadence, blur and export — opened in one click, running entirely
+              inside your browser.
+            </p>
+          </div>
+        </header>
+
+        <div class="feature-grid">
+          <!-- Cadence -->
+          <article class="feature-card feature-span-7" data-reveal>
+            <div class="feature-visual cadence-visual" aria-hidden="true">
+              <div class="cv-window">
+                <div class="cv-bar">
+                  <span class="win-dots"><i></i><i></i><i></i></span>
+                  <span class="cv-bar-title">cadence · inspector</span>
+                  <span class="cv-bar-pill">2×</span>
+                </div>
+                <div class="cv-body">
+                  <div class="cv-formula">
+                    <span><b>30</b> fps source</span>
+                    <span class="cv-times">×</span>
+                    <span><b>1 + 3</b> sub-frames</span>
+                    <span class="cv-times">=</span>
+                    <span class="cv-result"><b>120</b> fps</span>
+                  </div>
+                  <div class="cv-steps">
+                    <span class="cv-step"><i>1×</i><b>30</b></span>
+                    <span class="cv-step is-active"><i>2×</i><b>60</b></span>
+                    <span class="cv-step"><i>4×</i><b>120</b></span>
+                    <span class="cv-step"><i>8×</i><b>240</b></span>
+                  </div>
+                  <div class="cv-ruler">
+                    <span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span><span class="cv-tick"></span><span class="cv-tick is-major"></span>
+                    <span class="cv-playhead"></span>
+                  </div>
+                  <div class="cv-legend">
+                    <span><i class="cv-dot cv-dot-src"></i> original frame</span>
+                    <span><i class="cv-dot cv-dot-sub"></i> generated sub-frame</span>
+                    <span class="cv-mono">429 output frames · 3.58 s</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="feature-copy">
+              <p class="feature-kicker"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></span> Cadence engine</p>
+              <h3>Automatic FPS detection, exact sub-frames</h3>
+              <p>
+                Point the studio at any clip and it measures the native cadence with
+                <code>requestVideoFrameCallback</code>. Pick a preset — 60, 120, 240 — or dial exact
+                sub-frames per source frame; the cadence and frame count update before you export.
+              </p>
+            </div>
+          </article>
+
+          <!-- Modes -->
+          <article class="feature-card feature-span-5" data-reveal style="--reveal-delay:90ms">
+            <div class="feature-visual modes-mini" aria-hidden="true">
+              <div class="mm-row">
+                <span class="mm-icon"><svg class="icon" aria-hidden="true"><use href="#i-crossfade"/></svg></span>
+                <span class="mm-copy"><strong>Linear blend</strong><small>(1 − α)·A + α·B</small></span>
+                <span class="mm-bar mm-bar-a"></span>
+              </div>
+              <div class="mm-row is-active">
+                <span class="mm-icon"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg></span>
+                <span class="mm-copy"><strong>Optical flow</strong><small>warp along motion vectors</small></span>
+                <span class="mm-flowline"><i></i><i></i><i></i><i></i></span>
+              </div>
+              <div class="mm-row">
+                <span class="mm-icon"><svg class="icon" aria-hidden="true"><use href="#i-trail"/></svg></span>
+                <span class="mm-copy"><strong>Shutter trail</strong><small>180° exposure · decay 0.55×</small></span>
+                <span class="mm-bar mm-bar-t"></span>
+              </div>
+            </div>
+            <div class="feature-copy">
+              <p class="feature-kicker"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg></span> Blend modes</p>
+              <h3>Three ways to shape motion</h3>
+              <p>
+                A clean 50/50 crossfade, motion-vector-guided directional blur, or a physical
+                shutter trail with exponential decay. Switch modes and watch the viewer respond live.
+              </p>
+            </div>
+          </article>
+
+          <!-- Split compare -->
+          <article class="feature-card feature-span-5" data-reveal>
+            <div class="feature-visual split-mini" aria-hidden="true">
+              <div class="sm-half sm-left">
+                <span class="sm-label">Original · 30 fps</span>
+                <span class="sm-orb sm-orb-a"></span>
+                <span class="sm-ghost sm-ghost-1"></span>
+                <span class="sm-ghost sm-ghost-2"></span>
+                <span class="sm-ghost sm-ghost-3"></span>
+              </div>
+              <div class="sm-half sm-right">
+                <span class="sm-label sm-label-right">SilkFlow · 120 fps</span>
+                <span class="sm-orb sm-orb-b"></span>
+                <span class="sm-streak sm-streak-1"></span>
+                <span class="sm-streak sm-streak-2"></span>
+                <span class="sm-streak sm-streak-3"></span>
+                <span class="sm-streak sm-streak-4"></span>
+              </div>
+              <span class="sm-divider"><span class="sm-knob"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-split"/></svg></span></span>
+            </div>
+            <div class="feature-copy">
+              <p class="feature-kicker"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-split"/></svg></span> Precision preview</p>
+              <h3>Split-screen against the original</h3>
+              <p>
+                Scrub frame by frame, loop playback, and drag the split divider to compare the untouched
+                source on the left with the processed frame on the right — all in real time.
+              </p>
+            </div>
+          </article>
+
+          <!-- Local export -->
+          <article class="feature-card feature-span-7" data-reveal style="--reveal-delay:90ms">
+            <div class="feature-visual export-mini" aria-hidden="true">
+              <div class="em-head">
+                <span class="em-title"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-bolt"/></svg> Export video</span>
+                <span class="em-eta">ETA ≈ 00:18</span>
+              </div>
+              <div class="em-track"><span class="em-fill"></span></div>
+              <div class="em-meta">
+                <span>Rendering &amp; encoding · 742 / 1,024 frames</span>
+                <span class="em-pct">72%</span>
+              </div>
+              <div class="em-chips">
+                <span class="em-chip is-on">MP4 · H.264</span>
+                <span class="em-chip">WebM · VP9</span>
+                <span class="em-chip">Master</span>
+                <span class="em-chip em-chip-local"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg> on-device</span>
+              </div>
+            </div>
+            <div class="feature-copy">
+              <p class="feature-kicker"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg></span> Frame-accurate export</p>
+              <h3>Real MP4 &amp; WebM, rendered on your device</h3>
+              <p>
+                WebCodecs encodes every frame while SilkFlow's own muxers write proper MP4 and WebM
+                files. You get a live progress bar, a time estimate before you start, and a finished
+                file that downloads automatically. No watermarks, no queues, no servers.
+              </p>
+            </div>
+          </article>
+        </div>
+
+        <div class="feature-cta" data-reveal>
+          <div class="feature-cta-copy">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span>Free, open source, and nothing to install — your files never leave this device.</span>
+          </div>
+          <a class="btn btn-primary" href="./studio.html">
+            Launch SilkFlow Studio
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Modes ─────────────────────────────────────────────────────────── -->
+    <section class="modes section" id="modes" aria-labelledby="modes-title">
+      <div class="container">
+        <header class="section-head" data-reveal>
+          <p class="kicker"><span>02</span> Three ways to blur the line</p>
+          <div class="section-head-row">
+            <h2 id="modes-title">Pick your kind of <em>smooth.</em></h2>
+            <p class="section-lede">
+              Every mode writes real, encoded frames at your chosen cadence. The difference is how
+              each in-between frame is composed.
+            </p>
+          </div>
+        </header>
+
+        <div class="modes-grid">
+          <article class="showcase-card showcase-crossfade" data-reveal>
+            <div class="showcase-visual" aria-hidden="true">
+              <span class="xf-orb xf-orb-a"></span>
+              <span class="xf-orb xf-orb-b"></span>
+              <span class="xf-grid"></span>
+              <span class="xf-caption">A</span>
+              <span class="xf-caption xf-caption-b">B</span>
+            </div>
+            <div class="showcase-meta"><span>01</span><span>Crossfade</span></div>
+            <h3>50 / 50 linear blend</h3>
+            <p>
+              Each new frame is a weighted opacity mix of its neighbours. Effortless and
+              predictable — perfect for gentle motion, dissolves and dreamy slow-mo.
+            </p>
+            <code class="formula-chip">I = (1 − α)·A + α·B</code>
+          </article>
+
+          <article class="showcase-card showcase-flow" data-reveal style="--reveal-delay:90ms">
+            <div class="showcase-visual" aria-hidden="true">
+              <svg class="flow-art" viewBox="0 0 380 220" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <linearGradient id="flow-grad" x1="0" y1="0" x2="1" y2="0">
+                    <stop stop-color="#f1e3cf"/>
+                    <stop offset=".5" stop-color="#e3c69b"/>
+                    <stop offset="1" stop-color="#a8a49c"/>
+                  </linearGradient>
+                  <radialGradient id="flow-orb" cx=".5" cy=".5" r=".5">
+                    <stop stop-color="#fffaf1"/>
+                    <stop offset=".35" stop-color="#e3c69b"/>
+                    <stop offset="1" stop-color="#e3c69b" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+                <path class="flow-path flow-path-1" d="M-30 150 C 60 40, 150 190, 220 105 S 330 40, 420 110" />
+                <path class="flow-path flow-path-2" d="M-30 175 C 65 70, 150 215, 225 130 S 335 65, 420 135" />
+                <path class="flow-path flow-path-3" d="M-30 125 C 55 15, 145 165, 215 80 S 325 15, 420 85" />
+                <g class="flow-arrows">
+                  <path d="M70 128 l16 -13 l-2 20" />
+                  <path d="M168 90 l19 -5 l-10 17" />
+                  <path d="M282 112 l20 4 l-13 15" />
+                </g>
+                <circle class="flow-satellite" r="66" fill="url(#flow-orb)" opacity=".55">
+                  <animateMotion dur="5.5s" repeatCount="indefinite" path="M-40 150 C 60 40, 150 190, 220 105 S 330 40, 400 100" />
+                </circle>
+                <circle class="flow-core" r="15">
+                  <animateMotion dur="5.5s" repeatCount="indefinite" path="M-40 150 C 60 40, 150 190, 220 105 S 330 40, 400 100" />
+                </circle>
+              </svg>
+              <span class="flow-readout">motion field · 32 × 18</span>
+            </div>
+            <div class="showcase-meta"><span>02</span><span>Optical flow</span></div>
+            <h3>Smart directional blur</h3>
+            <p>
+              Block-matched motion vectors carry every sample along the path of movement. Fast
+              edges stay sharp and legible while exposure trails naturally behind them.
+            </p>
+            <code class="formula-chip">F(x, τ) = (1−τ)·A(x−τD) + τ·B(x+(1−τ)D)</code>
+          </article>
+
+          <article class="showcase-card showcase-trail" data-reveal style="--reveal-delay:180ms">
+            <div class="showcase-visual" aria-hidden="true">
+              <span class="trail-grid"></span>
+              <span class="trail-dot td-6"></span>
+              <span class="trail-dot td-5"></span>
+              <span class="trail-dot td-4"></span>
+              <span class="trail-dot td-3"></span>
+              <span class="trail-dot td-2"></span>
+              <span class="trail-dot td-1"></span>
+              <span class="trail-head"></span>
+              <span class="trail-shutter">180°</span>
+            </div>
+            <div class="showcase-meta"><span>03</span><span>Shutter trail</span></div>
+            <h3>Shutter angle &amp; trails</h3>
+            <p>
+              Dial in a physical shutter — 180° for cinema, 360° for a dreamy smear. Trailing
+              samples accumulate with exponential decay, like light on a slow sensor.
+            </p>
+            <code class="formula-chip">I = Σ wᵢ·F(α − sᵢ·θ/360) / Σ wᵢ</code>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Craft ─────────────────────────────────────────────────────────── -->
+    <section class="craft section" id="craft" aria-labelledby="craft-title">
+      <div class="container">
+        <div class="craft-grid">
+          <div class="craft-copy" data-reveal>
+            <p class="kicker"><span>03</span> Under the silk</p>
+            <h2 id="craft-title">A tiny compositor, <em>built for the open web.</em></h2>
+            <p class="section-lede">
+              No servers, no ffmpeg.wasm, no hundred-megabyte download. SilkFlow is a handful of
+              readable ES modules that lean on the graphics and encoding APIs already inside your
+              browser.
+            </p>
+            <ul class="craft-points">
+              <li><span>01</span><div><strong>Zero dependencies.</strong> Vanilla ES modules, hand-written GLSL, and two small muxers.</div></li>
+              <li><span>02</span><div><strong>Memory-aware by design.</strong> Rolling GPU textures, recycled scratch canvases, and every VideoFrame closed deterministically.</div></li>
+              <li><span>03</span><div><strong>Yours to fork.</strong> MIT licensed, commented with the math, and small enough to read in an afternoon.</div></li>
+            </ul>
+            <div class="craft-actions">
+              <a class="btn btn-glass" href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer">
+                <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+                <span>Read the source</span>
+                <svg class="icon icon-sm icon-dim" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+              </a>
+              <a class="btn btn-text" href="./studio.html">
+                <span>Open SilkFlow Studio</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+              </a>
+            </div>
+          </div>
+
+          <div class="craft-visual" data-reveal style="--reveal-delay:120ms">
+            <div class="pipeline-card" aria-label="SilkFlow render pipeline">
+              <div class="pipeline-head">
+                <span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>silkflow — render pipeline</span>
+                <span class="pipeline-live"><i></i> local</span>
+              </div>
+              <ol class="pipeline-list">
+                <li>
+                  <span class="pipe-step">01</span>
+                  <div class="pipe-main"><strong>decode</strong><span>video element → frame ring</span></div>
+                  <span class="pipe-tech">P · A · B</span>
+                </li>
+                <li>
+                  <span class="pipe-step">02</span>
+                  <div class="pipe-main"><strong>analyze</strong><span>luma → block-matched motion field</span></div>
+                  <span class="pipe-tech">32 × 18 vectors</span>
+                </li>
+                <li>
+                  <span class="pipe-step">03</span>
+                  <div class="pipe-main"><strong>shade</strong><span>12-tap stratified exposure in GLSL</span></div>
+                  <span class="pipe-tech">WebGL2</span>
+                </li>
+                <li>
+                  <span class="pipe-step">04</span>
+                  <div class="pipe-main"><strong>encode</strong><span>WebCodecs → WebM / MP4 muxer</span></div>
+                  <span class="pipe-tech">VP9 · H.264</span>
+                </li>
+              </ol>
+              <div class="pipeline-foot">
+                <span><i class="ok-dot"></i> never leaves this device</span>
+                <span class="pipe-cursor" aria-hidden="true"></span>
+              </div>
+            </div>
+
+            <div class="tech-cloud" aria-label="Technologies used">
+              <span>WebGL2</span><span>GLSL ES 3.0</span><span>WebCodecs</span><span>rVFC</span>
+              <span>RG16F flow field</span><span>EBML / ISOBMFF</span><span>Canvas 2D fallback</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ── Footer ──────────────────────────────────────────────────────────── -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="#top" aria-label="SilkFlow — back to top">
+            <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"/></svg>
+            <span class="brand-name">SilkFlow</span>
+          </a>
+          <p>Make every frame flow like silk. An open-source motion lab by <strong>renderfox5213</strong>.</p>
+        </div>
+        <nav class="footer-links" aria-label="Footer navigation">
+          <a href="./studio.html">Studio</a>
+          <a href="#features">Features</a>
+          <a href="#modes">Modes</a>
+          <a href="#craft">How it works</a>
+          <a href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+        </nav>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span id="year">2026</span> SilkFlow · Made by <a href="https://github.com/renderfox5213" target="_blank" rel="noopener noreferrer">renderfox5213</a></span>
+        <span class="footer-meta">
+          <a href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer">github.com/renderfox5213/silkflow</a>
+          <span aria-hidden="true">·</span>
+          <span>MIT License</span>
+          <span aria-hidden="true">·</span>
+          <span>No uploads, ever</span>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ── App plumbing ────────────────────────────────────────────────────── -->
+  <div class="pointer-glow" id="pointer-glow" aria-hidden="true"></div>
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript-banner">SilkFlow's landing page works without JavaScript, but the studio needs JavaScript (ES modules + WebGL2) to decode, interpolate and export video.</div>
+  </noscript>
+
+  <script type="module" src="./landing.js"></script>
+</body>
+</html>

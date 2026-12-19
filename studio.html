@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#08090c">
+  <title>SilkFlow Studio — Frame interpolation &amp; motion blur</title>
+  <meta name="description" content="SilkFlow Studio: import a clip, detect its native frame rate, generate exact in-between frames with optical-flow interpolation or cinematic shutter blur, compare with the original and export MP4 or WebM — all on your device.">
+  <meta name="author" content="renderfox5213">
+  <meta property="og:title" content="SilkFlow Studio">
+  <meta property="og:description" content="Open-source frame interpolation and motion blur in your browser. Built by renderfox5213.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://github.com/renderfox5213/silkflow">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="preload" href="./assets/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./studio.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body class="studio-page">
+
+  <!-- ── SVG icon sprite ─────────────────────────────────────────────────── -->
+  <svg class="svg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <linearGradient id="g-mark" x1="5" y1="26" x2="27" y2="7" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#f1e3cf"/>
+        <stop offset=".52" stop-color="#e3c69b"/>
+        <stop offset="1" stop-color="#b89464"/>
+      </linearGradient>
+    </defs>
+    <symbol id="i-mark" viewBox="0 0 32 32">
+      <rect x="1.25" y="1.25" width="29.5" height="29.5" rx="9.25" fill="#0c0c12" stroke="rgba(255,255,255,.2)" stroke-width="1"/>
+      <path d="M6.2 22C9.8 10.6 15.6 9.3 25.6 14.7" fill="none" stroke="url(#g-mark)" stroke-width="2.7" stroke-linecap="round"/>
+      <path d="M6.6 16.9C10.4 9.5 15.8 9.7 22.4 12.2" fill="none" stroke="url(#g-mark)" stroke-width="1.55" stroke-linecap="round" opacity=".72"/>
+      <circle cx="25.6" cy="14.7" r="1.9" fill="#ffe3c2"/>
+    </symbol>
+    <symbol id="i-github" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M4.5 12h14M12.5 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24">
+      <path d="M19.5 12h-14M11.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24">
+      <path d="M7 17 17 7M8.5 7H17v8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24">
+      <path d="M7.5 5.2v13.6L19 12 7.5 5.2Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24">
+      <rect x="6.5" y="5" width="3.8" height="14" rx="1.2" fill="currentColor"/>
+      <rect x="13.7" y="5" width="3.8" height="14" rx="1.2" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-restart" viewBox="0 0 24 24">
+      <path d="M4.5 12a7.5 7.5 0 1 0 2.3-5.4M4.5 4.8v4.4h4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24">
+      <path d="M7 6v12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M18 6.2v11.6L9.4 12 18 6.2Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-next" viewBox="0 0 24 24">
+      <path d="M17 6v12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M6 6.2v11.6L14.6 12 6 6.2Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24">
+      <path d="M17.5 3.5 20.5 6.5 17.5 9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M4 11.5V10a3.5 3.5 0 0 1 3.5-3.5h13M6.5 20.5 3.5 17.5 6.5 14.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20 12.5V14a3.5 3.5 0 0 1-3.5 3.5h-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24">
+      <path d="M12 16V4.5M7.5 8.8 12 4.3l4.5 4.5M5 15.5v2.7A1.8 1.8 0 0 0 6.8 20h10.4a1.8 1.8 0 0 0 1.8-1.8v-2.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24">
+      <path d="M12 4v11.5M7.5 11.2 12 15.7l4.5-4.5M5 15.5v2.7A1.8 1.8 0 0 0 6.8 20h10.4a1.8 1.8 0 0 0 1.8-1.8v-2.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <rect x="4.5" y="10.2" width="15" height="10.3" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M8.2 10.2V7.8a3.8 3.8 0 0 1 7.6 0v2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      <circle cx="12" cy="15.3" r="1.35" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24">
+      <path d="M12 2.8c.6 4.9 2.3 6.6 7.2 7.2-4.9.6-6.6 2.3-7.2 7.2-.6-4.9-2.3-6.6-7.2-7.2 4.9-.6 6.6-2.3 7.2-7.2Z" fill="currentColor"/>
+      <path d="M18.4 15.2c.26 2.05.95 2.74 3 3-2.05.26-2.74.95-3 3-.26-2.05-.95-2.74-3-3 2.05-.26 2.74-.95 3-3Z" fill="currentColor" opacity=".65"/>
+    </symbol>
+    <symbol id="i-split" viewBox="0 0 24 24">
+      <rect x="3.5" y="5" width="17" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M9.2 12H6.8M7.8 10.6 6.4 12l1.4 1.4M14.8 12h2.4M16.2 10.6 17.6 12l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="m5 12.5 4.6 4.6L19 6.8" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24">
+      <path d="M3.5 7.3A2.3 2.3 0 0 1 5.8 5h3.5l2 2.2h7A2.2 2.2 0 0 1 20.5 9.4v7.3a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V7.3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-crossfade" viewBox="0 0 24 24">
+      <circle cx="9" cy="12" r="5.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <circle cx="15" cy="12" r="5.6" fill="currentColor" opacity=".42"/>
+      <circle cx="15" cy="12" r="5.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+    </symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24">
+      <path d="M3 8.2c3.2 0 4.6-2.4 8.2-2.4 3.4 0 4.6 2.6 9.8 2.6M3 15.8c3.2 0 4.6-2.4 8.2-2.4 3.4 0 4.6 2.6 9.8 2.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="m17.4 13 2.9 2.8-2.9 2.9M17.4 5 20.3 7.8l-2.9 2.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
+      <circle cx="6.2" cy="8.2" r="1.6" fill="currentColor"/>
+      <circle cx="10.8" cy="13.4" r="1.6" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-trail" viewBox="0 0 24 24">
+      <circle cx="16.2" cy="12" r="4.4" fill="currentColor"/>
+      <circle cx="10.6" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".62"/>
+      <circle cx="6.1" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".34"/>
+    </symbol>
+    <symbol id="i-film" viewBox="0 0 24 24">
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    </symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24">
+      <path d="M4 7h10M18 7h2M4 17h2M10 17h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <circle cx="8" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    </symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24">
+      <path d="M13.2 2.8 5 13.5h5.6L9.8 21.2 18.5 10h-5.9l.6-7.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M12 11v5.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+      <circle cx="12" cy="7.9" r="1.15" fill="currentColor"/>
+    </symbol>
+  </svg>
+
+  <a class="skip-link" href="#preview-frame">Skip to viewer</a>
+
+  <!-- ── Application shell ───────────────────────────────────────────────── -->
+  <div class="app studio-shell" id="studio-shell">
+
+    <!-- Top bar -->
+    <header class="app-bar">
+      <div class="app-bar-left">
+        <a class="brand app-brand" href="./index.html" aria-label="SilkFlow — back to landing page">
+          <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"/></svg>
+          <span class="brand-name">SilkFlow</span>
+        </a>
+        <span class="app-divider" aria-hidden="true"></span>
+        <span class="app-tag">Studio</span>
+        <span class="app-divider app-divider-soft" aria-hidden="true"></span>
+        <span class="project-crumb">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-film"/></svg>
+          <strong id="project-name">Untitled project</strong>
+        </span>
+      </div>
+      <div class="app-bar-right">
+        <span class="status-pill" id="studio-status" data-state="idle">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="studio-status-text">Waiting for a clip</span>
+        </span>
+        <span class="app-divider" aria-hidden="true"></span>
+        <a class="app-icon-link" href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer" aria-label="SilkFlow source on GitHub" title="GitHub — renderfox5213/silkflow">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
+        </a>
+        <a class="btn btn-quiet btn-small app-back" href="./index.html">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-left"/></svg>
+          <span>Back to site</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- Workspace -->
+    <div class="workspace">
+
+      <!-- ── Left rail: media & project ──────────────────────────────────── -->
+      <aside class="left-rail" aria-label="Media and project">
+        <div class="rail-head">
+          <span class="rail-title">Media</span>
+          <button class="btn btn-quiet btn-small topbar-demo" type="button" data-action="demo" data-demo-source="topbar" title="Generate a synthetic 4.5 s demo clip locally">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-sparkle"/></svg>
+            <span>Demo clip</span>
+          </button>
+        </div>
+
+        <!-- Source card -->
+        <section class="rail-card source-card" id="source-card" aria-labelledby="source-heading">
+          <div class="panel-head">
+            <h3 id="source-heading">Source</h3>
+            <button class="btn btn-quiet btn-small" id="replace-btn" type="button" hidden>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-folder"/></svg>
+              Replace
+            </button>
+          </div>
+          <div class="source-empty" id="source-empty">
+            <div class="source-empty-art" aria-hidden="true">
+              <svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>
+            </div>
+            <p class="muted-line">No clip loaded</p>
+            <p class="field-help">Drop a video into the viewer or choose a file. It is decoded locally by your browser — resolution, duration and native cadence will appear here.</p>
+          </div>
+          <div class="source-loaded" id="source-loaded" hidden>
+            <p class="source-name" id="source-name" title="">—</p>
+            <dl class="source-stats">
+              <div><dt>Resolution</dt><dd id="src-resolution">—</dd></div>
+              <div><dt>Duration</dt><dd id="src-duration">—</dd></div>
+              <div><dt>Native FPS</dt><dd id="src-fps">—</dd></div>
+              <div><dt>Source frames</dt><dd id="src-frames">—</dd></div>
+            </dl>
+            <p class="source-note" id="src-fps-note"></p>
+          </div>
+        </section>
+
+        <!-- Output summary -->
+        <section class="rail-card summary-card" aria-labelledby="summary-heading">
+          <div class="panel-head">
+            <h3 id="summary-heading">Output summary</h3>
+          </div>
+          <dl class="summary-list">
+            <div><dt>Cadence</dt><dd id="summary-cadence">—</dd></div>
+            <div><dt>Blend</dt><dd id="summary-mode">Optical flow</dd></div>
+            <div><dt>Deliverable</dt><dd id="summary-format">WebM · VP9 · Compact</dd></div>
+            <div><dt>Est. render</dt><dd id="summary-eta">—</dd></div>
+          </dl>
+        </section>
+
+        <div class="rail-foot">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg>
+          <p>Private by design. Decoding, rendering and encoding all happen on this device.</p>
+        </div>
+      </aside>
+
+      <!-- ── Center: viewer + transport ──────────────────────────────────── -->
+      <main class="stage-column preview-column" aria-label="Viewer">
+        <div class="stage-topline">
+          <div class="stage-title-group">
+            <span class="stage-tab is-active">Viewer</span>
+            <span class="cadence-pill">
+              <span class="cadence-dot" aria-hidden="true"></span>
+              <span id="cadence-text">Awaiting a clip — cadence readout will appear here</span>
+            </span>
+          </div>
+          <span class="preview-engine" id="preview-backend" data-backend="webgl2">
+            <span class="engine-dot" aria-hidden="true"></span>
+            <span id="preview-backend-text">Initialising engine…</span>
+          </span>
+        </div>
+
+        <div class="viewport">
+          <div class="preview-frame" id="preview-frame" data-state="empty">
+
+            <!-- Empty state / dropzone -->
+            <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Upload a video file. Drag and drop, or press Enter to browse.">
+              <div class="dropzone-grid" aria-hidden="true"></div>
+              <div class="dz-panel">
+                <div class="dz-icon" aria-hidden="true">
+                  <svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>
+                </div>
+                <p class="dropzone-kicker">Import media</p>
+                <h3 class="dropzone-title">Drop your clip here <span>— MP4, WebM, MOV</span></h3>
+                <p class="dropzone-copy">Frames are decoded in your browser and the native frame rate is detected automatically. Nothing is uploaded.</p>
+                <div class="dropzone-actions">
+                  <button class="btn btn-primary" id="browse-btn" type="button">
+                    <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+                    Choose video
+                  </button>
+                  <button class="btn btn-glass" type="button" data-action="demo" data-demo-source="dropzone">
+                    <svg class="icon" aria-hidden="true"><use href="#i-sparkle"/></svg>
+                    Generate demo clip
+                  </button>
+                </div>
+                <p class="dropzone-privacy">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg>
+                  Files never leave this device.
+                </p>
+                <p class="dropzone-error" id="dropzone-error" role="alert" hidden></p>
+              </div>
+            </div>
+
+            <!-- Loading state -->
+            <div class="analyzing" id="analyzing" hidden aria-live="polite">
+              <div class="analyzing-art" aria-hidden="true">
+                <span class="frame-card fc-1"></span>
+                <span class="frame-card fc-2"></span>
+                <span class="frame-card fc-3"></span>
+                <span class="frame-card fc-4"></span>
+              </div>
+              <p class="analyzing-kicker">Reading media</p>
+              <h3 class="analyzing-title" id="analyzing-title">Unwrapping frames…</h3>
+              <p class="analyzing-detail" id="analyzing-detail">Measuring the native frame cadence.</p>
+              <div class="analyzing-track" role="progressbar" aria-label="Loading progress"><span id="analyzing-progress"></span></div>
+            </div>
+
+            <!-- Ready stage -->
+            <div class="stage" id="stage" hidden>
+              <canvas class="preview-canvas" id="preview-canvas" aria-label="Real-time processed preview"></canvas>
+              <div class="compare-ui is-visible" id="compare-ui">
+                <span class="cmp-pill cmp-left" id="cmp-label-left">Original</span>
+                <span class="cmp-pill cmp-right" id="cmp-label-right">SilkFlow</span>
+                <div class="compare-divider" id="compare-divider" aria-hidden="true">
+                  <span class="compare-knob">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#i-split"/></svg>
+                  </span>
+                </div>
+                <input class="split-range" id="split-range" type="range" min="0" max="100" step="0.1" value="50" aria-label="Comparison split. Left is the original video, right is the SilkFlow preview.">
+              </div>
+              <div class="stage-hint" id="stage-hint">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-play"/></svg>
+                <span>Press play to watch frames bloom in real time</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Transport -->
+        <div class="transport">
+          <div class="transport-row">
+            <div class="transport-buttons" role="group" aria-label="Playback controls">
+              <button class="icon-btn" id="prev-frame-btn" type="button" aria-label="Previous frame" title="Previous frame (←)" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg>
+              </button>
+              <button class="icon-btn play-btn" id="play-btn" type="button" aria-label="Play processed preview" title="Play / pause (Space)" disabled>
+                <svg class="icon icon-play" aria-hidden="true"><use href="#i-play"/></svg>
+                <svg class="icon icon-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+              </button>
+              <button class="icon-btn" id="next-frame-btn" type="button" aria-label="Next frame" title="Next frame (→)" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#i-next"/></svg>
+              </button>
+              <button class="icon-btn" id="restart-btn" type="button" aria-label="Restart from the beginning" title="Restart (Home)" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#i-restart"/></svg>
+              </button>
+              <button class="icon-btn loop-btn" id="loop-btn" type="button" aria-label="Loop playback" aria-pressed="false" title="Loop playback (L)" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#i-loop"/></svg>
+              </button>
+            </div>
+
+            <span class="timecode" aria-label="Playback time">
+              <span id="current-time">0:00.00</span><span class="time-sep">/</span><span id="total-time">0:00.00</span>
+            </span>
+
+            <button class="chip-toggle is-on" id="compare-toggle" type="button" aria-pressed="true" title="Toggle split comparison (S)" disabled>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-split"/></svg>
+              <span>Split view</span>
+            </button>
+          </div>
+
+          <div class="scrubber">
+            <div class="scrubber-track">
+              <input class="timeline" id="timeline" type="range" min="0" max="1000" value="0" step="1" aria-label="Scrub video timeline" disabled>
+              <div class="scrubber-ticks" aria-hidden="true"></div>
+            </div>
+            <div class="scrubber-meta">
+              <span>Timeline · drag to scrub</span>
+              <span class="shortcut-hints">
+                <kbd>Space</kbd> play <kbd>←</kbd><kbd>→</kbd> step <kbd>S</kbd> split <kbd>L</kbd> loop
+              </span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- ── Right rail: inspector ───────────────────────────────────────── -->
+      <aside class="inspector control-panel" aria-label="Inspector">
+        <div class="inspector-head">
+          <span class="rail-title">Inspector</span>
+          <span class="inspector-note">Changes apply live</span>
+        </div>
+
+        <div class="inspector-scroll">
+          <!-- Cadence -->
+          <section class="panel-card" aria-labelledby="insp-cadence">
+            <div class="panel-head">
+              <span class="panel-index">01</span>
+              <h3 id="insp-cadence">Cadence</h3>
+              <span class="panel-value" id="cadence-badge">—</span>
+            </div>
+
+            <label class="field-label" for="target-fps">Target output FPS</label>
+            <div class="fps-row">
+              <div class="fps-input-wrap">
+                <input id="target-fps" class="fps-input" type="number" inputmode="decimal" min="1" max="3840" step="0.01" value="90" disabled aria-describedby="fps-help">
+                <span>fps</span>
+              </div>
+              <div class="fps-chips" role="group" aria-label="Target FPS presets">
+                <button class="fps-chip" type="button" data-fps="60" disabled>60</button>
+                <button class="fps-chip" type="button" data-fps="120" disabled>120</button>
+                <button class="fps-chip" type="button" data-fps="240" disabled>240</button>
+              </div>
+            </div>
+            <p class="field-help" id="fps-help">Load a clip to unlock cadence controls.</p>
+
+            <div class="divider" aria-hidden="true"></div>
+
+            <div class="subframe-row">
+              <div class="subframe-copy">
+                <label class="field-label" for="subframes-input">Sub-frames per source frame</label>
+                <p class="field-help">Exact new frames generated between each original frame.</p>
+              </div>
+              <div class="stepper" role="group" aria-label="Sub-frames per source frame">
+                <button class="stepper-btn" id="sub-minus" type="button" aria-label="Decrease sub-frames" disabled>−</button>
+                <input class="stepper-input" id="subframes-input" type="number" min="0" max="15" step="1" value="2" inputmode="numeric" aria-label="Sub-frames per source frame" disabled>
+                <button class="stepper-btn" id="sub-plus" type="button" aria-label="Increase sub-frames" disabled>+</button>
+              </div>
+            </div>
+
+            <div class="formula" aria-live="polite">
+              <span class="formula-math" id="formula-text">—</span>
+              <span class="formula-total" id="out-frames">—</span>
+            </div>
+          </section>
+
+          <!-- Motion / blend -->
+          <section class="panel-card" aria-labelledby="insp-motion">
+            <div class="panel-head">
+              <span class="panel-index">02</span>
+              <h3 id="insp-motion">Motion</h3>
+              <span class="panel-value" id="mode-badge">Optical flow</span>
+            </div>
+
+            <div class="mode-grid" role="radiogroup" aria-label="Frame blending mode">
+              <label class="mode-card" data-mode-card="crossfade">
+                <input class="sr-only" type="radio" name="mode" value="crossfade" disabled>
+                <span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-crossfade"/></svg></span>
+                <span class="mode-title">Linear blend</span>
+                <span class="mode-sub">50 / 50 crossfade</span>
+              </label>
+              <label class="mode-card is-active" data-mode-card="flow">
+                <input class="sr-only" type="radio" name="mode" value="flow" checked disabled>
+                <span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg></span>
+                <span class="mode-title">Optical flow</span>
+                <span class="mode-sub">Directional blur</span>
+              </label>
+              <label class="mode-card" data-mode-card="trail">
+                <input class="sr-only" type="radio" name="mode" value="trail" disabled>
+                <span class="mode-icon"><svg class="icon" aria-hidden="true"><use href="#i-trail"/></svg></span>
+                <span class="mode-title">Shutter trail</span>
+                <span class="mode-sub">Exposure decay</span>
+              </label>
+            </div>
+
+            <p class="mode-desc" id="mode-desc">
+              Motion vectors guide every exposure sample along the path of movement, so moving
+              edges stay coherent while stills collect a directional, cinematic blur.
+            </p>
+
+            <div class="mode-param" id="shutter-control">
+              <div class="param-head">
+                <label for="angle-range">Shutter angle</label>
+                <output class="param-value" id="angle-value" for="angle-range">180°</output>
+              </div>
+              <input class="range" id="angle-range" type="range" min="0" max="360" step="5" value="180" disabled>
+              <div class="param-scale" aria-hidden="true">
+                <span>0° · crisp</span><span>180° · cinema</span><span>360° · dreamy</span>
+              </div>
+              <p class="field-help" id="exposure-text">Exposure window appears once a clip is loaded.</p>
+            </div>
+
+            <div class="mode-param" id="decay-control" hidden>
+              <div class="param-head">
+                <label for="decay-range">Trail decay</label>
+                <output class="param-value" id="decay-value" for="decay-range">0.55×</output>
+              </div>
+              <input class="range" id="decay-range" type="range" min="0.05" max="1" step="0.01" value="0.55" disabled>
+              <div class="param-scale" aria-hidden="true">
+                <span>0.05 · quick fade</span><span>1.00 · uniform</span>
+              </div>
+              <p class="field-help">Exponential falloff of older exposure samples, per source frame.</p>
+            </div>
+          </section>
+
+          <!-- Output / export -->
+          <section class="panel-card export-card" aria-labelledby="insp-export">
+            <div class="panel-head">
+              <span class="panel-index">03</span>
+              <h3 id="insp-export">Output</h3>
+              <span class="panel-value eta-badge" id="eta-badge" title="Estimated render time">—</span>
+            </div>
+
+            <div class="export-row">
+              <div class="export-field">
+                <span class="field-label" id="container-label">Container</span>
+                <div class="seg-control" id="container-control" role="group" aria-labelledby="container-label">
+                  <button class="seg-btn is-active" type="button" data-container="webm" disabled>
+                    <strong>WebM</strong><small>VP9</small>
+                  </button>
+                  <button class="seg-btn" type="button" data-container="mp4" disabled>
+                    <strong>MP4</strong><small>H.264</small>
+                  </button>
+                </div>
+              </div>
+              <div class="export-field export-quality">
+                <label class="field-label" for="quality-select">Quality</label>
+                <select class="select" id="quality-select" disabled>
+                  <option value="standard">Compact</option>
+                  <option value="high" selected>High</option>
+                  <option value="master">Master</option>
+                </select>
+              </div>
+            </div>
+            <p class="field-help export-note">
+              Video-only export — audio isn't muxed in v1. Rendering and encoding happen on this device.
+            </p>
+
+            <div class="export-actions">
+              <button class="btn btn-primary btn-export" id="export-btn" type="button" disabled>
+                <span class="export-btn-main">
+                  <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+                  <span id="export-btn-label">Export video</span>
+                </span>
+                <span class="export-btn-eta" id="export-btn-eta">—</span>
+              </button>
+            </div>
+            <p class="export-hint" id="export-hint">A render window opens while frames are encoded. Cancel any time — nothing leaves this device.</p>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Status bar -->
+    <footer class="app-statusbar">
+      <div class="statusbar-left">
+        <span class="sb-item sb-live"><i class="sb-dot" aria-hidden="true"></i> Local session</span>
+        <span class="sb-sep" aria-hidden="true"></span>
+        <span class="sb-item" id="sb-cadence">No clip loaded</span>
+      </div>
+      <div class="statusbar-right">
+        <span class="sb-item sb-hide-sm">WebCodecs</span>
+        <span class="sb-sep sb-hide-sm" aria-hidden="true"></span>
+        <span class="sb-item sb-hide-sm">WebGL2 · Canvas 2D fallback</span>
+        <span class="sb-sep sb-hide-sm" aria-hidden="true"></span>
+        <a class="sb-link" href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer">github.com/renderfox5213/silkflow</a>
+        <span class="sb-sep" aria-hidden="true"></span>
+        <span class="sb-item">Made by renderfox5213</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ── Export modal ────────────────────────────────────────────────────── -->
+  <div class="export-modal" id="export-modal" hidden>
+    <div class="export-modal-backdrop" aria-hidden="true"></div>
+    <section class="export-dialog" id="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-modal-title" aria-describedby="export-modal-desc" tabindex="-1">
+      <header class="export-dialog-head">
+        <span class="export-dialog-kicker"><i class="export-pulse" aria-hidden="true"></i> SilkFlow render</span>
+        <span class="export-dialog-state" id="export-modal-state">Rendering</span>
+      </header>
+      <div class="export-dialog-body">
+        <h2 class="export-dialog-title" id="export-modal-title">Rendering your video</h2>
+        <p class="export-dialog-desc" id="export-modal-desc">—</p>
+
+        <div class="export-status" id="export-status">
+          <div class="export-progress-track" id="export-progressbar" role="progressbar" aria-label="Export progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="export-progress-fill" id="export-progress-fill"></div>
+          </div>
+          <div class="export-status-row">
+            <span class="export-phase" id="export-phase" aria-live="polite">Preparing renderer…</span>
+            <span class="export-eta" id="export-eta">ETA —</span>
+          </div>
+        </div>
+
+        <div class="export-result" id="export-result" hidden>
+          <span class="result-icon" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></span>
+          <div class="result-copy">
+            <strong id="result-title">Export ready</strong>
+            <span id="result-meta">—</span>
+          </div>
+        </div>
+      </div>
+      <footer class="export-dialog-actions">
+        <span class="export-dialog-note">Runs offline · save the file once it’s ready</span>
+        <div class="export-dialog-buttons">
+          <button class="btn btn-quiet" id="cancel-export-btn" type="button">Cancel render</button>
+          <a class="btn btn-ghost" id="result-link" href="#" download hidden>Save again</a>
+          <button class="btn btn-primary" id="export-close-btn" type="button" hidden>Done</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- ── Overlays & plumbing ─────────────────────────────────────────────── -->
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+
+  <input type="file" id="file-input" accept="video/mp4,video/webm,video/quicktime,video/x-m4v,video/*" hidden>
+
+  <!-- Muted, off-screen decoder used for cadence probing and preview frames. -->
+  <video id="source-video" class="source-video" playsinline muted preload="auto" aria-hidden="true" tabindex="-1"></video>
+
+  <noscript>
+    <div class="noscript-banner">SilkFlow Studio needs JavaScript (ES modules + WebGL2) to decode, interpolate and export video. Please enable JavaScript and reload.</div>
+  </noscript>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
