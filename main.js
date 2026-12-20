@@ -134,6 +134,16 @@ const el = {
   toastRegion: $('toast-region'),
   sourceVideo: $('source-video'),
   studio: $('studio'),
+  menuFileBtn: $('menu-file-btn'),
+  menuFile: $('menu-file'),
+  menuSettingsBtn: $('menu-settings-btn'),
+  menuSettings: $('menu-settings'),
+  menuOpenBtn: $('menu-open-btn'),
+  menuExportBtn: $('menu-export-btn'),
+  menuCloseProjectBtn: $('menu-close-project-btn'),
+  settingsQuality: $('settings-quality'),
+  settingsResolution: $('settings-resolution'),
+  settingsPreview: $('settings-preview'),
 };
 
 const fpsChips = Array.from(document.querySelectorAll('.fps-chip'));
@@ -183,10 +193,13 @@ const state = {
   decay: 0.55,
   container: 'webm',
   quality: 'high',
+  exportScale: 1,
+  previewQuality: 'auto',
   availability: { webm: false, mp4: false },
   pausedFrame: 0,
   pausedAlpha: 0.5,
   presentedTime: 0,
+  presentedAt: 0,
   hasPresented: false,
   resultUrl: null,
   fpsHelpOverride: null,
@@ -264,7 +277,8 @@ function nearlyEqual(value, a, b = 0.03) {
 /** Bitrate in bits/s from frame size, cadence and quality. */
 function computeBitrate(src, outFps, quality) {
   const factor = QUALITY_FACTORS[quality] || QUALITY_FACTORS.high;
-  return Math.round(clamp(src.width * src.height * outFps * factor, 1_000_000, 80_000_000));
+  const scale = state.exportScale || 1;
+  return Math.round(clamp(src.width * scale * src.height * scale * outFps * factor, 1_000_000, 80_000_000));
 }
 
 /** Rough preflight estimate (seconds) shown before an export starts. */
@@ -773,7 +787,8 @@ function updateSummaryFormat() {
   if (!el.summaryFormat) return;
   const info = CONTAINER_INFO[state.container] || CONTAINER_INFO.webm;
   const quality = QUALITY_LABEL[state.quality] || 'High';
-  el.summaryFormat.textContent = `${info.label} · ${info.codecShort} · ${quality}`;
+  const pct = Math.round((state.exportScale || 1) * 100);
+  el.summaryFormat.textContent = `${info.label} · ${info.codecShort} · ${quality}${pct < 100 ? ` · ${pct}%` : ''}`;
 }
 
 /** True when the output would actually differ from the source cadence. */
@@ -918,11 +933,17 @@ function setBackendLabel() {
   }
 }
 
+function previewMaxWidth() {
+  if (state.previewQuality === 'high') return 1600;
+  if (state.previewQuality === 'balanced') return 960;
+  return PREVIEW_MAX_WIDTH;
+}
+
 function resizePreviewRenderer() {
   const src = state.source;
   const renderer = state.renderer;
   if (!src || !renderer) return;
-  const scale = Math.min(1, PREVIEW_MAX_WIDTH / Math.max(src.width, 1));
+  const scale = Math.min(1, previewMaxWidth() / Math.max(src.width, 1));
   renderer.resize(Math.max(2, Math.round(src.width * scale)), Math.max(2, Math.round(src.height * scale)));
 }
 
@@ -1022,12 +1043,12 @@ async function renderPausedFrameNow(index, token, src) {
   const alpha = hasNext ? 0.5 : 0;
 
   try {
-    await seekToFrame(video, frameMid(i, src), { presentTimeoutMs: 55 });
+    await seekToFrame(video, frameMid(i, src), { presentTimeoutMs: 90 });
     if (token !== pausedRenderToken || state.playing || state.source !== src || state.loading || state.exportRunning) return;
     renderer.reset(video);
 
     if (hasNext) {
-      await seekToFrame(video, frameMid(i + 1, src), { presentTimeoutMs: 55 });
+      await seekToFrame(video, frameMid(i + 1, src), { presentTimeoutMs: 90 });
       if (token !== pausedRenderToken || state.playing || state.source !== src || state.loading || state.exportRunning) return;
       renderer.pushFrame(video, { estimateFlow: state.mode === 'flow' });
     }
@@ -1063,6 +1084,7 @@ function registerPresentedFrameCallback() {
     state.renderer?.pushFrame(video, { estimateFlow: state.mode === 'flow' });
     const presented = Number(metadata?.mediaTime);
     state.presentedTime = Number.isFinite(presented) ? presented : video.currentTime;
+    state.presentedAt = performance.now();
     state.hasPresented = true;
     registerPresentedFrameCallback();
   });
@@ -1109,9 +1131,10 @@ function playbackTick() {
 
   let alpha = 1;
   if (state.hasPresented) {
-    // The displayed ring lags the decoder by one source frame: α sweeps from
-    // 0 → 1 across the interval ending at the just-presented frame.
-    alpha = clamp((time - state.presentedTime) * src.fps, 0, 1);
+    // Wall-clock anchor avoids media-clock jitter between presented frames.
+    const wallElapsed = Math.max(0, (performance.now() - state.presentedAt) / 1000);
+    const rate = video.playbackRate || 1;
+    alpha = clamp(wallElapsed * rate * src.fps, 0, 1);
   }
   renderProcessed(alpha);
 
@@ -1131,6 +1154,7 @@ async function startPlayback() {
 
   state.playing = true;
   state.hasPresented = false;
+  state.presentedAt = 0;
   pendingPausedFrame = null;
   pausedRenderToken += 1;
   syncPlayButton();
@@ -1529,7 +1553,8 @@ function computeOutputDimensions(src, renderer) {
       /* keep the conservative default */
     }
   }
-  const scale = Math.min(1, maxSize / src.width, maxSize / src.height);
+  const userScale = state.exportScale || 1;
+  const scale = Math.min(userScale, maxSize / src.width, maxSize / src.height);
   const width = Math.max(2, Math.floor((src.width * scale) / 2) * 2);
   const height = Math.max(2, Math.floor((src.height * scale) / 2) * 2);
   return { width, height };
@@ -2050,9 +2075,87 @@ function bindEvents() {
   el.qualitySelect?.addEventListener('change', () => {
     if (state.exportRunning) return;
     state.quality = el.qualitySelect.value in QUALITY_FACTORS ? el.qualitySelect.value : 'high';
+    if (el.settingsQuality) el.settingsQuality.value = state.quality;
     updateEstimate();
     updateSummaryFormat();
   });
+  el.settingsQuality?.addEventListener('change', () => {
+    if (state.exportRunning) return;
+    state.quality = el.settingsQuality.value in QUALITY_FACTORS ? el.settingsQuality.value : 'high';
+    if (el.qualitySelect) el.qualitySelect.value = state.quality;
+    updateEstimate();
+    updateSummaryFormat();
+  });
+  el.settingsResolution?.addEventListener('change', () => {
+    if (state.exportRunning) return;
+    const value = Number(el.settingsResolution.value);
+    state.exportScale = value === 0.75 || value === 0.5 ? value : 1;
+    updateEstimate();
+    updateSummaryFormat();
+  });
+  el.settingsPreview?.addEventListener('change', () => {
+    state.previewQuality = ['high', 'balanced'].includes(el.settingsPreview.value) ? el.settingsPreview.value : 'auto';
+    if (state.source && state.renderer) {
+      resizePreviewRenderer();
+      if (!state.playing) refreshPausedRender();
+    }
+  });
+
+  /* ---------- Top menus --------------------------------------------------- */
+  const menuTriggers = [el.menuFileBtn, el.menuSettingsBtn].filter(Boolean);
+  const menuPopovers = [el.menuFile, el.menuSettings].filter(Boolean);
+  const closeMenus = () => {
+    for (const pop of menuPopovers) pop.hidden = true;
+    for (const trigger of menuTriggers) trigger.setAttribute('aria-expanded', 'false');
+  };
+  const toggleMenu = (trigger, popover) => {
+    if (!trigger || !popover) return;
+    const willOpen = popover.hidden;
+    closeMenus();
+    if (willOpen) {
+      popover.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+    }
+  };
+  el.menuFileBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleMenu(el.menuFileBtn, el.menuFile);
+  });
+  el.menuSettingsBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleMenu(el.menuSettingsBtn, el.menuSettings);
+  });
+  for (const pop of menuPopovers) pop.addEventListener('click', (event) => event.stopPropagation());
+  document.addEventListener('click', closeMenus);
+  el.menuOpenBtn?.addEventListener('click', () => {
+    closeMenus();
+    el.fileInput?.click();
+  });
+  el.menuExportBtn?.addEventListener('click', () => {
+    closeMenus();
+    if (el.exportBtn?.disabled) {
+      toast(state.source ? 'Add at least one sub-frame to export.' : 'Load a clip to export.', 'warn');
+      return;
+    }
+    void runExport();
+  });
+  el.menuCloseProjectBtn?.addEventListener('click', () => {
+    closeMenus();
+    if (state.exportRunning) {
+      toast('Cancel the current export before closing the project.', 'warn');
+      return;
+    }
+    clearResult();
+    releaseSource();
+    setView('empty');
+    setStatus('idle', 'Waiting for a clip');
+    toast('Project closed.', 'info', 1800);
+  });
+  for (const item of document.querySelectorAll('.menu-item')) {
+    if (item.id !== 'menu-open-btn' && item.id !== 'menu-export-btn' && item.id !== 'menu-close-project-btn') {
+      item.addEventListener('click', closeMenus);
+    }
+  }
   el.exportBtn?.addEventListener('click', () => void runExport());
   el.cancelExportBtn?.addEventListener('click', cancelExport);
   el.exportCloseBtn?.addEventListener('click', () => {
@@ -2065,10 +2168,25 @@ function bindEvents() {
     }
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
-    if (!el.exportModal || el.exportModal.hidden || state.exportRunning) return;
-    event.preventDefault();
-    closeExportModal();
+    if (event.key === 'Escape') {
+      if (menuPopovers.some((pop) => !pop.hidden)) {
+        closeMenus();
+        return;
+      }
+      if (!el.exportModal || el.exportModal.hidden || state.exportRunning) return;
+      event.preventDefault();
+      closeExportModal();
+      return;
+    }
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod || event.altKey) return;
+    if (event.key.toLowerCase() === 'o') {
+      event.preventDefault();
+      if (!state.exportRunning && !state.loading) el.fileInput?.click();
+    } else if (event.key.toLowerCase() === 'e') {
+      event.preventDefault();
+      if (!state.exportRunning && !el.exportBtn?.disabled) void runExport();
+    }
   });
 
   /* ---------- Playback ---------------------------------------------------- */

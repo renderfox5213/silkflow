@@ -144,7 +144,50 @@
           <span class="brand-name">SilkFlow</span>
         </a>
         <span class="app-divider" aria-hidden="true"></span>
-        <span class="app-tag">Studio</span>
+        <nav class="app-menu" aria-label="Application menu">
+          <div class="menu-wrap">
+            <button class="menu-trigger" id="menu-file-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-file">File</button>
+            <div class="menu-popover" id="menu-file" role="menu" hidden>
+              <button class="menu-item" id="menu-open-btn" type="button" role="menuitem"><span>Open video…</span><kbd>Ctrl O</kbd></button>
+              <button class="menu-item" type="button" role="menuitem" data-action="demo" data-demo-source="menu"><span>Generate demo clip</span></button>
+              <div class="menu-sep" role="separator"></div>
+              <button class="menu-item" id="menu-export-btn" type="button" role="menuitem"><span>Export video</span><kbd>Ctrl E</kbd></button>
+              <button class="menu-item" id="menu-close-project-btn" type="button" role="menuitem"><span>Close project</span></button>
+            </div>
+          </div>
+          <div class="menu-wrap">
+            <button class="menu-trigger" id="menu-settings-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-settings">Settings</button>
+            <div class="menu-popover menu-settings" id="menu-settings" role="menu" hidden>
+              <div class="menu-heading">Export</div>
+              <label class="menu-field" for="settings-quality">
+                <span>Quality</span>
+                <select class="menu-select" id="settings-quality">
+                  <option value="standard">Compact</option>
+                  <option value="high" selected>High</option>
+                  <option value="master">Master</option>
+                </select>
+              </label>
+              <label class="menu-field" for="settings-resolution">
+                <span>Resolution</span>
+                <select class="menu-select" id="settings-resolution">
+                  <option value="1" selected>Original</option>
+                  <option value="0.75">75%</option>
+                  <option value="0.5">50%</option>
+                </select>
+              </label>
+              <div class="menu-sep" role="separator"></div>
+              <div class="menu-heading">Preview</div>
+              <label class="menu-field" for="settings-preview">
+                <span>Viewer quality</span>
+                <select class="menu-select" id="settings-preview">
+                  <option value="auto" selected>Auto</option>
+                  <option value="high">Full</option>
+                  <option value="balanced">Balanced</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </nav>
         <span class="app-divider app-divider-soft" aria-hidden="true"></span>
         <span class="project-crumb">
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-film"/></svg>

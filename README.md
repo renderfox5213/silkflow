@@ -11,10 +11,10 @@ Made by [renderfox5213](https://github.com/renderfox5213) · [github.com/renderf
 - **Interpolation + sub-frames.** Output cadence is always an exact multiple of the source: `targetFps = sourceFps × (subFrames + 1)`, with 0–15 exact sub-frames generated between each pair of original frames. Clips start at **2 sub-frames** (3× native cadence) so the preview is immediately interpolated; presets jump to 60 / 120 / 240 fps (or their NTSC equivalents). Setting sub-frames to 0 leaves the clip unchanged, so export stays disabled until at least one new frame is added.
 - **Three blend modes**
   - **Linear blend** — 50/50 crossfade between neighbouring frames.
-  - **Optical flow** — block-matched motion vectors guide every exposure sample along the path of movement.
+  - **Optical flow** — block-matched motion vectors guide every exposure sample along the path of movement, with confidence-weighted fallback so sharp text and edges are never bent by uncertain vectors.
   - **Shutter trail** — trailing exposure samples with exponential decay, controlled by a physical shutter angle (0–360°).
 - **Dedicated studio workspace.** A separate `studio.html` app shell with a media rail, precision viewer, frame transport and an inspector for cadence, motion and output.
-- **Real-time WebGL2 preview.** A rolling three-frame texture ring (P, A, B) feeds a 16-tap (12 used) GLSL ES 3.00 fragment shader. A Canvas 2D fallback keeps preview and export working without WebGL2.
+- **Real-time WebGL2 preview.** A rolling three-frame texture ring (P, A, B) feeds a 12-sample GLSL ES 3.00 fragment shader. A Canvas 2D fallback keeps preview and export working without WebGL2.
 - **Split-screen comparison.** Drag the divider to compare the untouched original on the left with the processed preview on the right.
 - **Frame-accurate export** to **WebM (VP9/VP8)** or **MP4 (H.264)** using hand-written, zero-dependency muxers. Export runs in a blocking render window (the workspace behind it is dimmed and inert until you cancel or dismiss it), auto-downloads the finished file and keeps a "Save again" link. An ETA badge estimates the time up front and updates while rendering.
 - **Lightweight by default.** No frameworks, no blur filters, lazy-rendered landing sections, and an adaptive hero point cloud that cuts particle count, pixel ratio and frame rate on low-core / low-memory / mobile devices.
@@ -52,7 +52,7 @@ Or use any static server, e.g. `npx serve .`. The studio is a standalone page; t
 3. Pick a **Target output FPS** or use the 60 / 120 / 240 presets; the sub-frame stepper is always kept in sync so the cadence stays exact. New clips default to **2 sub-frames** (three output frames per source frame). The formula line shows the multiplier and total output frame count.
 4. Choose a **Blend mode** and tune the shutter angle (and decay, in trail mode).
 5. Press **Play** for a live preview of interpolated frames, drag the **timeline** to scrub, and toggle **Split view** to compare with the original.
-6. Pick **WebM** or **MP4** and a quality, then hit **Export video**. Export stays disabled while sub-frames are 0 (no new frames would be created). While rendering, a render window takes focus, blocks the workspace behind it and shows progress, phase and live ETA. Cancel any time — nothing is saved. Completed downloads start automatically and remain available through **Save again**.
+6. Use the top **File** menu to open, demo, export or close a project, and **Settings** to set export quality (Compact / High / Master), export resolution (Original / 75% / 50%) and viewer quality. Pick **WebM** or **MP4** in Output, then hit **Export video**. Export stays disabled while sub-frames are 0 (no new frames would be created). While rendering, a render window takes focus, blocks the workspace behind it and shows progress, phase and live ETA. Cancel any time — nothing is saved. Completed downloads start automatically and remain available through **Save again**.
 
 ### Keyboard shortcuts
 
@@ -135,7 +135,7 @@ At 180° and 2× interpolation, `uShutter = 0.25`: the exposure spans a quarter 
 
 ### Motion estimation
 
-`MotionEstimator` in `renderer.js` downsamples both frames to a 144-pixel-wide luma buffer, then divides A into a ~32×18 grid. For each cell it finds the integer displacement in a ±7 px window that minimises the sum of absolute differences, regularised by quadratic penalties on displacement magnitude and deviation from the previous field. Flat blocks (luma variance < 18) are zeroed. A 3×3 binomial filter smooths the result, which is uploaded as an `RG16F` texture in UV units and sampled with hardware bilinear filtering.
+`MotionEstimator` in `renderer.js` downsamples both frames to a 192-pixel-wide luma buffer and divides A into a 40×~23 grid. Each cell is seeded from the temporal prior, zero, and its left/top neighbours, then refined with a coarse-to-fine 8-neighbour hill climb, a parabolic sub-pixel fit, and a match-confidence score. Flat blocks are zeroed. An edge-aware 3×3 filter (weighted by luma similarity and confidence) preserves motion boundaries around text and objects instead of smearing vectors across them. The result is uploaded as an `RGBA16F` texture — `(u, v, confidence)` — in UV units and sampled with hardware bilinear filtering. In the shader, low-confidence cells fall back to a clean crossfade so uncertain vectors never bend sharp type or edges.
 
 ### Shader uniforms
 
