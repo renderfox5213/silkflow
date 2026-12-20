@@ -66,8 +66,8 @@
  */
 
 const MODE_INDEX = { crossfade: 0, flow: 1, trail: 2 };
-const LOWRES_WIDTH = 144;
-const FLOW_GRID_WIDTH = 32;
+const LOWRES_WIDTH = 192;
+const FLOW_GRID_WIDTH = 40;
 
 /** Camera-style shutter mapping: 180° → half of one output frame. */
 export function shutterFramesFromAngle(angleDegrees, sourceFps, outputFps) {
@@ -97,6 +97,12 @@ export class MotionEstimator {
   constructor() {
     this.prevDx = null;
     this.prevDy = null;
+    this._lumaA = null;
+    this._lumaB = null;
+    this._dxs = null;
+    this._dys = null;
+    this._conf = null;
+    this._cellLuma = null;
   }
 
   /** Forget temporal priors (call when a new clip or export starts). */
@@ -116,15 +122,36 @@ export class MotionEstimator {
     const w = width;
     const h = height;
     const pixels = w * h;
-
-    // Perceptual luma (Rec. 709 weights), kept in 0..255.
     const rawA = imageA.data;
     const rawB = imageB.data;
-    const lumaA = new Float32Array(pixels);
-    const lumaB = new Float32Array(pixels);
-    for (let i = 0, p = 0; i < pixels; i += 1, p += 4) {
-      lumaA[i] = 0.2126 * rawA[p] + 0.7152 * rawA[p + 1] + 0.0722 * rawA[p + 2];
-      lumaB[i] = 0.2126 * rawB[p] + 0.7152 * rawB[p + 1] + 0.0722 * rawB[p + 2];
+
+    const R = 2; // block radius → 5×5 samples
+    const S = 9; // search radius in low-resolution pixels
+    const PAD = S + R + 1;
+    const stride = w + 2 * PAD;
+    const ph = h + 2 * PAD;
+    const padSize = stride * ph;
+    let padA = this._padA;
+    let padB = this._padB;
+    if (!padA || padA.length !== padSize) {
+      padA = this._padA = new Float32Array(padSize);
+      padB = this._padB = new Float32Array(padSize);
+    }
+    // Build edge-replicated padded luma planes once so the inner SAD loop has
+    // no bounds checks and reads contiguous rows.
+    for (let py = 0; py < ph; py += 1) {
+      let sy = py - PAD;
+      if (sy < 0) sy = 0;
+      else if (sy >= h) sy = h - 1;
+      const row = py * stride;
+      for (let px = 0; px < stride; px += 1) {
+        let sx = px - PAD;
+        if (sx < 0) sx = 0;
+        else if (sx >= w) sx = w - 1;
+        const p = (sy * w + sx) * 4;
+        padA[row + px] = 0.2126 * rawA[p] + 0.7152 * rawA[p + 1] + 0.0722 * rawA[p + 2];
+        padB[row + px] = 0.2126 * rawB[p] + 0.7152 * rawB[p + 1] + 0.0722 * rawB[p + 2];
+      }
     }
 
     const gw = FLOW_GRID_WIDTH;
@@ -134,14 +161,55 @@ export class MotionEstimator {
     if (!this.prevDx || this.prevDx.length !== cells) {
       this.prevDx = new Float32Array(cells);
       this.prevDy = new Float32Array(cells);
+      this._dxs = new Float32Array(cells);
+      this._dys = new Float32Array(cells);
+      this._conf = new Float32Array(cells);
+      this._cellLuma = new Float32Array(cells);
     }
     const prevDx = this.prevDx;
     const prevDy = this.prevDy;
+    const dxs = this._dxs;
+    const dys = this._dys;
+    const confs = this._conf;
+    const cellLuma = this._cellLuma;
 
-    const R = 2; // block radius → 5×5 samples
-    const S = 7; // search radius in low-resolution pixels
-    const dxs = new Float32Array(cells);
-    const dys = new Float32Array(cells);
+    const LAMBDA = 0.06;
+    const MU = 0.05;
+    const blockCount = (2 * R + 1) * (2 * R + 1);
+
+    // Cost of matching the 5×5 block at (cx, cy) displaced by (dx, dy).
+    const blockCost = (cx, cy, dx, dy, priorX, priorY) => {
+      const base = (cy + PAD) * stride + (cx + PAD);
+      const offset = dy * stride + dx;
+      let sad = 0;
+      for (let ay = -R; ay <= R; ay += 1) {
+        const ra = base + ay * stride;
+        const rb = ra + offset;
+        for (let ax = -R; ax <= R; ax += 1) {
+          const diff = padA[ra + ax] - padB[rb + ax];
+          sad += diff < 0 ? -diff : diff;
+        }
+      }
+      return (
+        sad +
+        LAMBDA * (dx * dx + dy * dy) +
+        MU * ((dx - priorX) * (dx - priorX) + (dy - priorY) * (dy - priorY))
+      );
+    };
+    const sadOnly = (cx, cy, dx, dy) => {
+      const base = (cy + PAD) * stride + (cx + PAD);
+      const offset = dy * stride + dx;
+      let sad = 0;
+      for (let ay = -R; ay <= R; ay += 1) {
+        const ra = base + ay * stride;
+        const rb = ra + offset;
+        for (let ax = -R; ax <= R; ax += 1) {
+          const diff = padA[ra + ax] - padB[rb + ax];
+          sad += diff < 0 ? -diff : diff;
+        }
+      }
+      return sad;
+    };
 
     for (let gy = 0; gy < gh; gy += 1) {
       const cy = Math.min(h - 1 - R, Math.max(R, Math.round(((gy + 0.5) * h) / gh - 0.5)));
@@ -149,24 +217,25 @@ export class MotionEstimator {
         const idx = gy * gw + gx;
         const cx = Math.min(w - 1 - R, Math.max(R, Math.round(((gx + 0.5) * w) / gw - 0.5)));
 
-        // Skip flat blocks: their motion is undefined and any vector would
-        // just be fitting sensor noise / compression artefacts.
+        // Flat blocks have undefined motion; leave them zeroed with no confidence.
         let sum = 0;
         let sumSq = 0;
+        const vbase = (cy + PAD) * stride + (cx + PAD);
         for (let ay = -R; ay <= R; ay += 1) {
-          const row = (cy + ay) * w + cx;
+          const row = vbase + ay * stride;
           for (let ax = -R; ax <= R; ax += 1) {
-            const value = lumaA[row + ax];
+            const value = padA[row + ax];
             sum += value;
             sumSq += value * value;
           }
         }
-        const count = (2 * R + 1) * (2 * R + 1);
-        const mean = sum / count;
-        const variance = sumSq / count - mean * mean;
+        const mean = sum / blockCount;
+        const variance = sumSq / blockCount - mean * mean;
+        cellLuma[idx] = mean;
         if (variance < 18) {
           dxs[idx] = 0;
           dys[idx] = 0;
+          confs[idx] = 0;
           prevDx[idx] = 0;
           prevDy[idx] = 0;
           continue;
@@ -174,70 +243,116 @@ export class MotionEstimator {
 
         const priorX = prevDx[idx];
         const priorY = prevDy[idx];
-        let bestCost = Infinity;
         let bestDx = 0;
         let bestDy = 0;
+        let bestCost = Infinity;
 
-        for (let dy = -S; dy <= S; dy += 1) {
-          for (let dx = -S; dx <= S; dx += 1) {
-            let sad = 0;
-            for (let ay = -R; ay <= R; ay += 1) {
-              const rowA = (cy + ay) * w + cx;
-              let by = cy + ay + dy;
-              if (by < 0) by = 0;
-              else if (by >= h) by = h - 1;
-              const rowB = by * w;
-              for (let ax = -R; ax <= R; ax += 1) {
-                let bx = cx + ax + dx;
-                if (bx < 0) bx = 0;
-                else if (bx >= w) bx = w - 1;
-                sad += Math.abs(lumaA[rowA + ax] - lumaB[rowB + bx]);
+        // Candidate seeds: temporal prior, zero, left and top neighbours.
+        const trySeed = (sx, sy) => {
+          const dx = Math.max(-S, Math.min(S, Math.round(sx)));
+          const dy = Math.max(-S, Math.min(S, Math.round(sy)));
+          const cost = blockCost(cx, cy, dx, dy, priorX, priorY);
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestDx = dx;
+            bestDy = dy;
+          }
+        };
+        trySeed(priorX, priorY);
+        trySeed(0, 0);
+        if (gx > 0) trySeed(dxs[idx - 1], dys[idx - 1]);
+        if (gy > 0) trySeed(dxs[idx - gw], dys[idx - gw]);
+
+        // Coarse-to-fine local search (8-neighbour hill climb).
+        for (let step = 4; step >= 1; step >>= 1) {
+          let improved = true;
+          let rounds = 0;
+          while (improved && rounds < 2) {
+            improved = false;
+            rounds += 1;
+            for (let oy = -1; oy <= 1; oy += 1) {
+              for (let ox = -1; ox <= 1; ox += 1) {
+                if (ox === 0 && oy === 0) continue;
+                const dx = bestDx + ox * step;
+                const dy = bestDy + oy * step;
+                if (dx < -S || dx > S || dy < -S || dy > S) continue;
+                const cost = blockCost(cx, cy, dx, dy, priorX, priorY);
+                if (cost < bestCost - 1e-4) {
+                  bestCost = cost;
+                  bestDx = dx;
+                  bestDy = dy;
+                  improved = true;
+                }
               }
-            }
-            const cost =
-              sad +
-              0.05 * (dx * dx + dy * dy) +
-              0.04 * ((dx - priorX) * (dx - priorX) + (dy - priorY) * (dy - priorY));
-            if (cost < bestCost) {
-              bestCost = cost;
-              bestDx = dx;
-              bestDy = dy;
             }
           }
         }
 
-        dxs[idx] = bestDx;
-        dys[idx] = bestDy;
+        // Parabolic sub-pixel refinement.
+        let subX = 0;
+        let subY = 0;
+        const c0 = bestCost;
+        if (bestDx > -S && bestDx < S) {
+          const cm = blockCost(cx, cy, bestDx - 1, bestDy, priorX, priorY);
+          const cp = blockCost(cx, cy, bestDx + 1, bestDy, priorX, priorY);
+          const denom = cm - 2 * c0 + cp;
+          if (denom > 1e-4) subX = Math.max(-0.5, Math.min(0.5, (0.5 * (cm - cp)) / denom));
+        }
+        if (bestDy > -S && bestDy < S) {
+          const cm = blockCost(cx, cy, bestDx, bestDy - 1, priorX, priorY);
+          const cp = blockCost(cx, cy, bestDx, bestDy + 1, priorX, priorY);
+          const denom = cm - 2 * c0 + cp;
+          if (denom > 1e-4) subY = Math.max(-0.5, Math.min(0.5, (0.5 * (cm - cp)) / denom));
+        }
+
+        const bestSad = sadOnly(cx, cy, bestDx, bestDy);
+        const normErr = bestSad / (blockCount * 255);
+        let conf = 1 - normErr * 3.2;
+        if (conf < 0) conf = 0;
+        else if (conf > 1) conf = 1;
+        conf *= Math.min(1, variance / 80);
+
+        dxs[idx] = bestDx + subX;
+        dys[idx] = bestDy + subY;
+        confs[idx] = conf;
         prevDx[idx] = bestDx;
         prevDy[idx] = bestDy;
       }
     }
 
-    // 3×3 binomial smoothing (weights 1-2-1 in each axis).
-    const data = new Float32Array(cells * 2);
+    // Edge-aware 3×3 smoothing: preserve motion boundaries around text/objects.
+    const data = new Float32Array(cells * 3);
     let meanU = 0;
     let meanV = 0;
     for (let gy = 0; gy < gh; gy += 1) {
       for (let gx = 0; gx < gw; gx += 1) {
+        const idx = gy * gw + gx;
+        const baseLuma = cellLuma[idx];
         let sumX = 0;
         let sumY = 0;
+        let sumC = 0;
         let total = 0;
         for (let oy = -1; oy <= 1; oy += 1) {
           const ny = Math.min(gh - 1, Math.max(0, gy + oy));
           for (let ox = -1; ox <= 1; ox += 1) {
             const nx = Math.min(gw - 1, Math.max(0, gx + ox));
-            const weight = (ox === 0 ? 2 : 1) * (oy === 0 ? 2 : 1);
             const k = ny * gw + nx;
-            sumX += dxs[k] * weight;
-            sumY += dys[k] * weight;
-            total += weight;
+            const dl = cellLuma[k] - baseLuma;
+            const edgeW = 1 / (1 + dl * dl * 0.0025);
+            const binom = (ox === 0 ? 2 : 1) * (oy === 0 ? 2 : 1);
+            const wgt = binom * edgeW * (0.15 + 0.85 * confs[k]);
+            sumX += dxs[k] * wgt;
+            sumY += dys[k] * wgt;
+            sumC += confs[k] * wgt;
+            total += wgt;
           }
         }
         const u = sumX / total / w;
         const v = -(sumY / total) / h; // canvas y is down, texture v is up
-        const out = (gy * gw + gx) * 2;
+        const out = idx * 3;
         data[out] = u;
         data[out + 1] = v;
+        data[out + 2] = total > 0 ? Math.min(1, sumC / total) : 0;
         meanU += u;
         meanV += v;
       }
@@ -343,11 +458,17 @@ void main() {
     if (uMode < 1.5) {
       // ── Smart directional blur (optical flow) ─────────────────────────
       // Centred exposure window: [alpha − shutter/2, alpha + shutter/2].
-      vec2 flow = (uHasFlow > 0.5) ? texture(uFlow, vUv).rg : vec2(0.0);
+      vec3 flowField = (uHasFlow > 0.5) ? texture(uFlow, vUv).rgb : vec3(0.0);
+      vec2 flow = flowField.rg;
+      float conf = clamp(flowField.b, 0.0, 1.0);
       for (int i = 0; i < SAMPLES; i++) {
         float offset = ((float(i) + jitter) / float(SAMPLES)) - 0.5;
         float tau = uAlpha + offset * uShutter;
-        acc += sampleFlow(tau, flow);
+        // Low-confidence/occluded cells fall back to a clean crossfade instead
+        // of bending sharp text and edges with a wrong vector.
+        vec3 warped = sampleFlow(tau, flow);
+        vec3 plain = sampleCrossfade(tau);
+        acc += mix(plain, warped, conf);
         wsum += 1.0;
       }
       color = acc / wsum;
@@ -668,7 +789,7 @@ export class SilkRenderer {
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this._flowTexture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, 1, 1, 0, gl.RG, gl.FLOAT, new Float32Array([0, 0]));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array([0, 0, 0, 1]));
     this._flowValid = false;
   }
 
@@ -682,9 +803,9 @@ export class SilkRenderer {
     const gl = this.gl;
     if (!gl || !result) return;
     const { gridW, gridH, data } = result;
-    const values = gridW * gridH * 2;
+    const values = gridW * gridH * 3;
     if (!this._flowPacked || this._flowPacked.length !== values) this._flowPacked = new Float32Array(values);
-    const rowValues = gridW * 2;
+    const rowValues = gridW * 3;
     for (let y = 0; y < gridH; y += 1) {
       const sourceStart = y * rowValues;
       const targetStart = (gridH - 1 - y) * rowValues;
@@ -694,7 +815,7 @@ export class SilkRenderer {
     gl.activeTexture(gl.TEXTURE0 + 3);
     gl.bindTexture(gl.TEXTURE_2D, this._flowTexture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, gridW, gridH, 0, gl.RG, gl.FLOAT, this._flowPacked);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, gridW, gridH, 0, gl.RGBA, gl.FLOAT, this._flowPacked);
     this._flowValid = true;
     this._lastFlow = result;
   }
