@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#050507">
   <title>SilkFlow — Make every frame flow like silk</title>
-  <meta name="description" content="SilkFlow is an open-source, in-browser motion lab. Import an MP4, add optical-flow frame interpolation and cinematic motion blur, and export at 60, 120 or 240 fps — nothing leaves your device.">
+  <meta name="description" content="SilkFlow is an open-source, in-browser motion lab. Import an MP4, add optical-flow frame interpolation and cinematic motion blur, mux source audio, and export at 60, 120 or 240 fps — nothing leaves your device.">
   <meta name="author" content="renderfox5213">
   <meta property="og:title" content="SilkFlow — Make every frame flow like silk">
   <meta property="og:description" content="Open-source frame interpolation and motion blur in your browser. Built by renderfox5213.">
@@ -116,7 +116,7 @@
         <a href="#craft">How it works</a>
       </nav>
       <div class="nav-actions">
-        <span class="nav-badge">v1.0 · MIT</span>
+        <span class="nav-badge">v1.1.0 · MIT</span>
         <a class="btn btn-quiet btn-nav nav-github" href="https://github.com/renderfox5213/silkflow" target="_blank" rel="noopener noreferrer" aria-label="SilkFlow on GitHub">
           <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
           <span class="nav-github-label">GitHub</span>
@@ -359,17 +359,18 @@
               <div class="em-chips">
                 <span class="em-chip is-on">MP4 · H.264</span>
                 <span class="em-chip">WebM · VP9</span>
-                <span class="em-chip">Master</span>
+                <span class="em-chip">Opus / AAC</span>
                 <span class="em-chip em-chip-local"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg> on-device</span>
               </div>
             </div>
             <div class="feature-copy">
               <p class="feature-kicker"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg></span> Frame-accurate export</p>
-              <h3>Real MP4 &amp; WebM, rendered on your device</h3>
+              <h3>Real MP4 &amp; WebM with audio, rendered on your device</h3>
               <p>
-                WebCodecs encodes every frame while SilkFlow's own muxers write proper MP4 and WebM
-                files. You get a live progress bar, a time estimate before you start, and a finished
-                file that downloads automatically. No watermarks, no queues, no servers.
+                WebCodecs encodes every frame and the source audio while SilkFlow's own muxers write
+                proper MP4 and WebM files. Choose aspect-locked width/height, video and audio bitrates,
+                and watch a live progress bar with a ticking stopwatch and accurate ETA. The finished
+                file downloads automatically — no watermarks, no queues, no servers.
               </p>
             </div>
           </article>

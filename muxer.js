@@ -37,6 +37,11 @@ function u16(value) {
   return new Uint8Array([(value >>> 8) & 0xff, value & 0xff]);
 }
 
+/** @param {number} value @returns {Uint8Array} signed 16-bit, two's complement */
+function i16(value) {
+  return u16(value & 0xffff);
+}
+
 /** @param {number} value @returns {Uint8Array} */
 function u24(value) {
   return new Uint8Array([(value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]);
@@ -149,12 +154,19 @@ const ID = {
   FLAG_DEFAULT: 0x88,
   LANGUAGE: 0x22b59c,
   CODEC_ID: 0x86,
+  CODEC_PRIVATE: 0x63a2,
+  CODEC_DELAY: 0x56aa,
+  SEEK_PRE_ROLL: 0x56bb,
   DEFAULT_DURATION: 0x23e383,
   VIDEO: 0xe0,
   PIXEL_WIDTH: 0xb0,
   PIXEL_HEIGHT: 0xba,
   DISPLAY_WIDTH: 0x54b0,
   DISPLAY_HEIGHT: 0x54ba,
+  AUDIO: 0xe1,
+  SAMPLING_FREQUENCY: 0xb5,
+  CHANNELS: 0x9f,
+  BIT_DEPTH: 0x6264,
   CLUSTER: 0x1f43b675,
   CLUSTER_TIMECODE: 0xe7,
   SIMPLE_BLOCK: 0xa3,
@@ -246,13 +258,59 @@ function ebmlBinary(id, value) {
 const SIMPLE_BLOCK_MAX_RELATIVE_MS = 30000;
 const CLUSTER_MAX_MS = 30000;
 
+/** @returns {Uint8Array} default 19-byte OpusHead for WebM/MP4 muxing */
+function buildOpusHead({ channels = 2, sampleRate = 48000, preSkip = 312 } = {}) {
+  const out = new Uint8Array(19);
+  out.set(ascii('OpusHead'), 0);
+  out[8] = 1; // version
+  out[9] = channels & 0xff;
+  const view = new DataView(out.buffer);
+  view.setUint16(10, preSkip, true);
+  view.setUint32(12, sampleRate, true);
+  view.setInt16(16, 0, true); // output gain
+  out[18] = 0; // channel mapping family
+  return out;
+}
+
+/** @param {Uint8Array|null} head @returns {number} pre-skip in 48 kHz samples */
+function opusPreSkip(head) {
+  if (!head || head.byteLength < 12) return 312;
+  const magic = ascii('OpusHead');
+  for (let i = 0; i < 8; i += 1) if (head[i] !== magic[i]) return 312;
+  return new DataView(head.buffer, head.byteOffset, head.byteLength).getUint16(10, true);
+}
+
+/** Read either an EncodedAudioChunk or a plain encoded-audio descriptor. */
+function readAudioChunk(chunk, metadata) {
+  let data;
+  if (chunk && typeof chunk.copyTo === 'function') {
+    data = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(data);
+  } else if (chunk && chunk.data) {
+    data = copyChunkData(chunk.data);
+  } else {
+    throw new Error('Audio chunk has no data.');
+  }
+  const timestampUs = Math.round(
+    Number.isFinite(chunk.timestampUs) ? chunk.timestampUs : Number.isFinite(chunk.timestamp) ? chunk.timestamp : 0,
+  );
+  const durationUs = Math.round(
+    Number.isFinite(chunk.durationUs) ? chunk.durationUs : Number.isFinite(chunk.duration) ? chunk.duration : 0,
+  );
+  const decoderConfig = metadata?.decoderConfig || null;
+  const description = toBytes(decoderConfig?.description);
+  return { data, timestampUs, durationUs, decoderConfig, description };
+}
+
 /**
- * Muxes VP9 or VP8 WebCodecs chunks into a seekable WebM file.
+ * Muxes VP9 or VP8 WebCodecs chunks (and optional Opus audio) into a seekable
+ * WebM file.
  *
  * Layout: EBML header · Segment · SeekHead · Info · Tracks · Clusters · Cues.
- * One cluster is opened per keyframe (or when the 16-bit relative timecode
- * would overflow). All cluster sizes are computed without copying frame data
- * again, keeping memory usage close to the size of the encoded output.
+ * One cluster is opened per video keyframe (or when the 16-bit relative
+ * timecode would overflow). Video and audio SimpleBlocks are interleaved by
+ * timestamp at finalize time so audio encoded before or after the video pass
+ * lands in the right place.
  */
 export class WebMMuxer {
   /**
@@ -261,16 +319,31 @@ export class WebMMuxer {
    * @param {number} options.height
    * @param {number} options.frameRate
    * @param {'V_VP9'|'V_VP8'} [options.codecId='V_VP9']
+   * @param {object|null} [options.audio]
    */
-  constructor({ width, height, frameRate, codecId = 'V_VP9' }) {
+  constructor({ width, height, frameRate, codecId = 'V_VP9', audio = null }) {
     this.width = width;
     this.height = height;
     this.frameRate = frameRate;
     this.codecId = codecId;
-    this.clusters = [];
-    this.currentCluster = null;
+    this.videoSamples = [];
+    this.audioSamples = [];
     this.durationMs = 0;
     this.frameCount = 0;
+    this.audio = audio
+      ? {
+          codecId: audio.codecId || 'A_OPUS',
+          codecPrivate: audio.codecPrivate
+            ? copyChunkData(audio.codecPrivate)
+            : audio.description
+              ? copyChunkData(audio.description)
+              : null,
+          sampleRate: audio.sampleRate || 48000,
+          channels: audio.channels || 2,
+          bitDepth: audio.bitDepth || 16,
+          codecDelay: audio.codecDelay || 0,
+        }
+      : null;
   }
 
   /**
@@ -281,51 +354,51 @@ export class WebMMuxer {
    */
   addChunk(chunk, _metadata) {
     const tsUs = Math.max(0, Math.round(chunk.timestamp));
-    const tsMs = Math.round(tsUs / 1000);
     const isKey = chunk.type === 'key';
     const data = new Uint8Array(chunk.byteLength);
     chunk.copyTo(data);
-
-    let cluster = this.currentCluster;
-    const relative = cluster ? tsMs - cluster.timecode : Infinity;
-
-    // Open a new cluster on keyframes (roughly every 2s from the export loop),
-    // or when the signed 16-bit SimpleBlock timecode would overflow.
-    if (!cluster || relative > CLUSTER_MAX_MS || (isKey && relative >= 750)) {
-      cluster = {
-        timecode: tsMs,
-        bodyParts: [],
-        bodyLength: 0,
-        position: 0,
-        totalLength: 0,
-      };
-      this.clusters.push(cluster);
-      this.currentCluster = cluster;
-    }
-
-    const blockRelative = tsMs - cluster.timecode;
-    if (blockRelative < 0 || blockRelative > SIMPLE_BLOCK_MAX_RELATIVE_MS) {
-      // Non-monotonic timestamps should never reach the muxer; fail loudly
-      // rather than silently producing an unplayable file.
-      throw new Error('WebM muxer received out-of-order video timestamps.');
-    }
-
-    // SimpleBlock payload: track number VINT (0x81), int16 relative timecode,
-    // flags (keyframe = 0x80, no lacing), then the raw frame payload.
-    const header = new Uint8Array(4);
-    header[0] = 0x81;
-    header[1] = (blockRelative >>> 8) & 0xff;
-    header[2] = blockRelative & 0xff;
-    header[3] = isKey ? 0x80 : 0x00;
-
-    const blockSize = 4 + data.byteLength;
-    const blockEl = concat([ebmlId(ID.SIMPLE_BLOCK), ebmlSize(blockSize), header, data]);
-    cluster.bodyParts.push(blockEl);
-    cluster.bodyLength += blockEl.byteLength;
-
-    const frameDurationMs = chunk.duration ? chunk.duration / 1000 : 1000 / this.frameRate;
-    this.durationMs = Math.max(this.durationMs, tsMs + frameDurationMs);
+    const durationUs = chunk.duration ? chunk.duration : Math.round(1_000_000 / this.frameRate);
+    this.videoSamples.push({
+      track: 1,
+      tsUs,
+      tsMs: Math.round(tsUs / 1000),
+      key: isKey,
+      data,
+    });
+    this.durationMs = Math.max(this.durationMs, (tsUs + durationUs) / 1000);
     this.frameCount += 1;
+  }
+
+  /**
+   * Add one encoded audio chunk (WebCodecs EncodedAudioChunk or descriptor).
+   * @param {EncodedAudioChunk|{data:Uint8Array,timestampUs:number,durationUs?:number}} chunk
+   * @param {EncodedAudioChunkMetadata} [metadata]
+   */
+  addAudioChunk(chunk, metadata) {
+    const { data, timestampUs, durationUs, description, decoderConfig } = readAudioChunk(chunk, metadata);
+    if (!this.audio) {
+      this.audio = {
+        codecId: 'A_OPUS',
+        codecPrivate: null,
+        sampleRate: 48000,
+        channels: 2,
+        bitDepth: 16,
+        codecDelay: 0,
+      };
+    }
+    if (description && !this.audio.codecPrivate) this.audio.codecPrivate = copyChunkData(description);
+    if (decoderConfig?.sampleRate) this.audio.sampleRate = decoderConfig.sampleRate;
+    if (decoderConfig?.numberOfChannels) this.audio.channels = decoderConfig.numberOfChannels;
+    const tsUs = Math.max(0, timestampUs);
+    const durUs = durationUs || 20_000;
+    this.audioSamples.push({
+      track: 2,
+      tsUs,
+      tsMs: Math.round(tsUs / 1000),
+      key: true,
+      data,
+    });
+    this.durationMs = Math.max(this.durationMs, (tsUs + durUs) / 1000);
   }
 
   /**
@@ -333,7 +406,44 @@ export class WebMMuxer {
    * @returns {Blob} `video/webm` blob
    */
   finalize() {
-    if (!this.clusters.length) throw new Error('Cannot finalize WebM: no encoded frames were added.');
+    if (!this.videoSamples.length) throw new Error('Cannot finalize WebM: no encoded frames were added.');
+    const hasAudio = Boolean(this.audio && this.audioSamples.length);
+
+    // --- Interleave video + audio into clusters ---------------------------
+    const allSamples = hasAudio ? [...this.videoSamples, ...this.audioSamples] : [...this.videoSamples];
+    allSamples.sort((a, b) => a.tsMs - b.tsMs || a.track - b.track || a.tsUs - b.tsUs);
+    const clusters = [];
+    let currentCluster = null;
+    for (const sample of allSamples) {
+      const relative = currentCluster ? sample.tsMs - currentCluster.timecode : Infinity;
+      const opensCluster =
+        !currentCluster ||
+        relative > CLUSTER_MAX_MS ||
+        (sample.track === 1 && sample.key && relative >= 750);
+      if (opensCluster) {
+        currentCluster = {
+          timecode: sample.tsMs,
+          bodyParts: [],
+          bodyLength: 0,
+          position: 0,
+          totalLength: 0,
+        };
+        clusters.push(currentCluster);
+      }
+      const blockRelative = sample.tsMs - currentCluster.timecode;
+      if (blockRelative < 0 || blockRelative > SIMPLE_BLOCK_MAX_RELATIVE_MS) {
+        throw new Error('WebM muxer received out-of-order timestamps.');
+      }
+      const header = new Uint8Array(4);
+      header[0] = sample.track === 1 ? 0x81 : 0x82;
+      header[1] = (blockRelative >>> 8) & 0xff;
+      header[2] = blockRelative & 0xff;
+      header[3] = sample.track === 1 ? (sample.key ? 0x80 : 0x00) : 0x80;
+      const blockSize = 4 + sample.data.byteLength;
+      const blockEl = concat([ebmlId(ID.SIMPLE_BLOCK), ebmlSize(blockSize), header, sample.data]);
+      currentCluster.bodyParts.push(blockEl);
+      currentCluster.bodyLength += blockEl.byteLength;
+    }
 
     // --- EBML header -------------------------------------------------------
     const ebmlHeader = ebml(
@@ -348,7 +458,6 @@ export class WebMMuxer {
     );
 
     // --- Info --------------------------------------------------------------
-    // TimecodeScale = 1,000,000 ns, i.e. all cluster/block timecodes are in ms.
     const info = ebml(
       ID.INFO,
       ebmlUint(ID.TIMECODE_SCALE, 1_000_000),
@@ -365,7 +474,7 @@ export class WebMMuxer {
       ebmlUint(ID.DISPLAY_WIDTH, this.width),
       ebmlUint(ID.DISPLAY_HEIGHT, this.height),
     );
-    const trackEntry = ebml(
+    const videoTrack = ebml(
       ID.TRACK_ENTRY,
       ebmlUint(ID.TRACK_NUMBER, 1),
       ebmlUint(ID.TRACK_UID, 1),
@@ -377,11 +486,41 @@ export class WebMMuxer {
       ebmlUint(ID.DEFAULT_DURATION, Math.round(1e9 / this.frameRate)),
       video,
     );
-    const tracks = ebml(ID.TRACKS, trackEntry);
+
+    let audioTrack = null;
+    if (hasAudio) {
+      const codecPrivate =
+        this.audio.codecPrivate ||
+        (this.audio.codecId === 'A_OPUS'
+          ? buildOpusHead({ channels: this.audio.channels, sampleRate: this.audio.sampleRate })
+          : null);
+      const delay = this.audio.codecDelay || Math.round((opusPreSkip(codecPrivate) / 48000) * 1e9);
+      const audio = ebml(
+        ID.AUDIO,
+        ebmlFloat(ID.SAMPLING_FREQUENCY, this.audio.sampleRate),
+        ebmlUint(ID.CHANNELS, this.audio.channels),
+        ebmlUint(ID.BIT_DEPTH, this.audio.bitDepth || 16),
+      );
+      audioTrack = ebml(
+        ID.TRACK_ENTRY,
+        ebmlUint(ID.TRACK_NUMBER, 2),
+        ebmlUint(ID.TRACK_UID, 2),
+        ebmlUint(ID.TRACK_TYPE, 2), // 2 = audio
+        ebmlUint(ID.FLAG_LACING, 0),
+        ebmlUint(ID.FLAG_DEFAULT, 1),
+        ebmlString(ID.LANGUAGE, 'und'),
+        ebmlString(ID.CODEC_ID, this.audio.codecId),
+        codecPrivate ? ebmlBinary(ID.CODEC_PRIVATE, codecPrivate) : null,
+        ebmlUint(ID.CODEC_DELAY, delay),
+        ebmlUint(ID.SEEK_PRE_ROLL, 80_000_000),
+        audio,
+      );
+    }
+    const tracks = ebml(ID.TRACKS, videoTrack, audioTrack);
 
     // --- Finalize cluster byte sizes --------------------------------------
     let clustersLength = 0;
-    for (const cluster of this.clusters) {
+    for (const cluster of clusters) {
       const sizeBytes = ebmlSize(cluster.bodyLength);
       // ID(4) + size VINT + body
       cluster.totalLength = 4 + sizeBytes.byteLength + cluster.bodyLength;
@@ -406,7 +545,7 @@ export class WebMMuxer {
     const tracksPos = infoPos + infoLength;
     const clustersStart = tracksPos + tracksLength;
     let cursor = clustersStart;
-    for (const cluster of this.clusters) {
+    for (const cluster of clusters) {
       cluster.position = cursor;
       cursor += cluster.totalLength;
     }
@@ -416,7 +555,7 @@ export class WebMMuxer {
     // --- Cues (one entry per cluster) -------------------------------------
     const cues = ebml(
       ID.CUES,
-      ...this.clusters.map((cluster) =>
+      ...clusters.map((cluster) =>
         ebml(
           ID.CUE_POINT,
           ebmlUint(ID.CUE_TIME, cluster.timecode),
@@ -436,7 +575,7 @@ export class WebMMuxer {
       tracks,
     ];
 
-    for (const cluster of this.clusters) {
+    for (const cluster of clusters) {
       blobParts.push(ebmlId(ID.CLUSTER), ebmlSize(cluster.bodyLength), ...cluster.bodyParts);
     }
     blobParts.push(cues);
@@ -494,14 +633,121 @@ const MATRIX = concat([
  * differs from its decode timestamp, which keeps the muxer correct even if
  * the platform encoder emits B-frames or reorders packets.
  */
+/** AAC-LC AudioSpecificConfig for a sample rate / channel count. */
+function buildAacSpecificConfig(sampleRate, channels) {
+  const rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+  let index = rates.findIndex((rate) => Math.abs(rate - sampleRate) < 1);
+  if (index < 0) index = 3; // 48 kHz fallback
+  const objectType = 2; // AAC-LC
+  const channelConfig = Math.min(7, Math.max(1, channels));
+  const bits = (objectType << 11) | (index << 7) | (channelConfig << 3);
+  return new Uint8Array([(bits >>> 8) & 0xff, bits & 0xff]);
+}
+
+/** MPEG-4 descriptor with variable-length size. */
+function descriptor(tag, ...parts) {
+  const body = concat(parts);
+  const size = [];
+  let remaining = body.byteLength;
+  while (remaining > 0) {
+    size.unshift(remaining & 0x7f);
+    remaining = Math.floor(remaining / 128);
+  }
+  if (!size.length) size.push(0);
+  for (let i = 0; i < size.length - 1; i += 1) size[i] |= 0x80;
+  return concat([u8(tag), new Uint8Array(size), body]);
+}
+
+/** Build the ISO BMFF `esds` payload for an AAC track. */
+function buildEsds(description, sampleRate, channels, bitrate) {
+  const asc =
+    description && description.byteLength === 2
+      ? copyChunkData(description)
+      : buildAacSpecificConfig(sampleRate, channels);
+  const decoderSpecific = descriptor(0x05, asc);
+  const avg = Math.max(0, Math.round(bitrate || 0));
+  const decoderConfig = descriptor(
+    0x04,
+    u8(0x40), // MPEG-4 Audio
+    u8(0x15), // audio stream
+    u24(0), // buffer size
+    u32(avg),
+    u32(avg),
+    decoderSpecific,
+  );
+  const slConfig = descriptor(0x06, u8(0x02));
+  const es = descriptor(0x03, u16(0), u8(0), decoderConfig, slConfig);
+  return fullBox('esds', 0, 0, es);
+}
+
+/** Build an `Opus` sample entry's `dOps` box from an OpusHead or defaults. */
+function buildDOps(head, sampleRate, channels) {
+  let channelCount = channels;
+  let preSkip = 312;
+  let inputRate = sampleRate;
+  let gain = 0;
+  let mappingFamily = 0;
+  let streamCount = 1;
+  let coupledCount = channelCount > 1 ? 1 : 0;
+  let mapping = null;
+  if (head && head.byteLength >= 19) {
+    const magic = ascii('OpusHead');
+    let valid = true;
+    for (let i = 0; i < 8; i += 1) {
+      if (head[i] !== magic[i]) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid) {
+      const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+      channelCount = head[9] || channelCount;
+      preSkip = view.getUint16(10, true);
+      inputRate = view.getUint32(12, true) || inputRate;
+      gain = view.getInt16(16, true);
+      mappingFamily = head[18];
+      if (mappingFamily !== 0 && head.byteLength >= 21) {
+        streamCount = head[19];
+        coupledCount = head[20];
+        mapping = head.byteLength > 21 ? head.subarray(21) : null;
+      }
+    }
+  }
+  const parts = [
+    u8(0), // dOps version
+    u8(channelCount & 0xff),
+    u16(preSkip),
+    u32(inputRate),
+    i16(gain),
+    u8(mappingFamily),
+  ];
+  if (mappingFamily !== 0) {
+    parts.push(u8(streamCount), u8(coupledCount));
+    if (mapping && mapping.byteLength) parts.push(mapping);
+  }
+  return box('dOps', ...parts);
+}
+
+/**
+ * Muxes H.264 / AVC WebCodecs chunks (AVCC format, with an `avcC` description
+ * supplied by the encoder) into a progressive-download MP4, optionally with
+ * an AAC or Opus audio track.
+ *
+ * File layout: ftyp · moov · mdat, with one chunk per sample in `stco`.
+ * Video presentation timestamps are written through `ctts` when they differ
+ * from decode timestamps, keeping the muxer correct even if the platform
+ * encoder emits B-frames or reorders packets. Audio samples are interleaved
+ * into the mdat by timestamp while each track keeps its own sample order.
+ */
 export class MP4Muxer {
   /**
    * @param {object} options
    * @param {number} options.width
    * @param {number} options.height
    * @param {number} options.frameRate
+   * @param {object|null} [options.audio]
    */
-  constructor({ width, height, frameRate }) {
+  constructor({ width, height, frameRate, audio = null }) {
     this.width = width;
     this.height = height;
     this.frameRate = frameRate;
@@ -509,6 +755,23 @@ export class MP4Muxer {
     this.frameDurationUs = Math.round(1_000_000 / frameRate);
     this.samples = [];
     this.description = null;
+    this.audioSamples = [];
+    this.audio = audio
+      ? {
+          codec:
+            audio.codec === 'opus' || audio.codecId === 'opus' || audio.codecId === 'A_OPUS'
+              ? 'opus'
+              : 'aac',
+          description: audio.description
+            ? copyChunkData(audio.description)
+            : audio.codecPrivate
+              ? copyChunkData(audio.codecPrivate)
+              : null,
+          sampleRate: Math.max(1, Math.round(audio.sampleRate || 48000)),
+          channels: Math.max(1, Math.round(audio.channels || audio.numberOfChannels || 2)),
+          bitrate: audio.bitrate || 160000,
+        }
+      : null;
   }
 
   /**
@@ -529,6 +792,31 @@ export class MP4Muxer {
   }
 
   /**
+   * @param {EncodedAudioChunk|{data:Uint8Array,timestampUs:number,durationUs?:number}} chunk
+   * @param {EncodedAudioChunkMetadata} [metadata]
+   */
+  addAudioChunk(chunk, metadata) {
+    const { data, timestampUs, durationUs, description, decoderConfig } = readAudioChunk(chunk, metadata);
+    if (!this.audio) {
+      this.audio = {
+        codec: 'aac',
+        description: null,
+        sampleRate: 48000,
+        channels: 2,
+        bitrate: 160000,
+      };
+    }
+    if (description && !this.audio.description) this.audio.description = copyChunkData(description);
+    if (decoderConfig?.sampleRate) this.audio.sampleRate = decoderConfig.sampleRate;
+    if (decoderConfig?.numberOfChannels) this.audio.channels = decoderConfig.numberOfChannels;
+    this.audioSamples.push({
+      data,
+      timestampUs: Math.max(0, timestampUs),
+      durationUs,
+    });
+  }
+
+  /**
    * Build the final ISO BMFF file.
    * @returns {Blob} `video/mp4` blob
    */
@@ -538,10 +826,11 @@ export class MP4Muxer {
     if (!this.description) {
       throw new Error('The H.264 encoder did not provide an avcC decoder description.');
     }
-    // avcC payload starts with configurationVersion = 1.
     if (this.description.byteLength < 7 || this.description[0] !== 1) {
       throw new Error('Unsupported H.264 decoder description (expected an avcC record).');
     }
+    const hasAudio = Boolean(this.audio && this.audioSamples.length);
+    const audioCount = hasAudio ? this.audioSamples.length : 0;
 
     const width = this.width;
     const height = this.height;
@@ -549,9 +838,8 @@ export class MP4Muxer {
     const frameDurationUs = this.frameDurationUs;
     const mediaDurationUs = count * frameDurationUs;
     const movieTimescale = 1000;
-    const movieDurationMs = Math.max(1, Math.round(mediaDurationUs / 1000));
 
-    // --- Timing: constant decode duration, optional composition offsets ---
+    // --- Video timing: constant decode duration, optional offsets ----------
     const baseTimestamp = this.samples[0].timestampUs;
     const compositionOffsets = new Array(count);
     let hasCompositionOffsets = false;
@@ -565,6 +853,35 @@ export class MP4Muxer {
       if (offset < 0) hasNegativeOffsets = true;
     }
 
+    // --- Audio timing -------------------------------------------------------
+    const audioRate = hasAudio ? this.audio.sampleRate : 48000;
+    const audioChannels = hasAudio ? this.audio.channels : 2;
+    const defaultAudioDurUs = hasAudio
+      ? this.audio.codec === 'opus'
+        ? 20_000
+        : Math.round((1024 / audioRate) * 1_000_000)
+      : 0;
+    const audioDurations = new Array(audioCount);
+    let audioDurationTicks = 0;
+    for (let i = 0; i < audioCount; i += 1) {
+      const sample = this.audioSamples[i];
+      let ticks;
+      if (sample.durationUs > 0) {
+        ticks = Math.max(1, Math.round((sample.durationUs * audioRate) / 1_000_000));
+      } else if (i + 1 < audioCount) {
+        const delta = this.audioSamples[i + 1].timestampUs - sample.timestampUs;
+        ticks = delta > 0 ? Math.max(1, Math.round((delta * audioRate) / 1_000_000)) : 0;
+      } else {
+        ticks = Math.max(1, Math.round((defaultAudioDurUs * audioRate) / 1_000_000));
+      }
+      if (!ticks) ticks = Math.max(1, Math.round((defaultAudioDurUs * audioRate) / 1_000_000));
+      audioDurations[i] = ticks;
+      audioDurationTicks += ticks;
+    }
+    const audioDurationMs = hasAudio ? Math.round((audioDurationTicks / audioRate) * 1000) : 0;
+    const videoDurationMs = Math.max(1, Math.round(mediaDurationUs / 1000));
+    const movieDurationMs = Math.max(videoDurationMs, audioDurationMs);
+
     // --- ftyp --------------------------------------------------------------
     const ftyp = box(
       'ftyp',
@@ -574,6 +891,7 @@ export class MP4Muxer {
       ascii('iso2'),
       ascii('avc1'),
       ascii('mp41'),
+      ascii('mp42'),
     );
 
     // --- Sample tables -----------------------------------------------------
@@ -581,14 +899,40 @@ export class MP4Muxer {
     const keyIndices = [];
     for (let i = 0; i < count; i += 1) if (this.samples[i].key) keyIndices.push(i + 1);
     if (!keyIndices.length) keyIndices.push(1);
+    const audioSizes = this.audioSamples.map((sample) => sample.data.byteLength);
+
+    // Audio sample entry + esds/dOps, built once.
+    let audioStsd = null;
+    if (hasAudio) {
+      const sampleEntryFields = concat([
+        new Uint8Array(6), // reserved
+        u16(1), // data_reference_index
+        new Uint8Array(8), // reserved
+        u16(audioChannels),
+        u16(16), // sample size
+        u16(0), // pre_defined
+        u16(0), // reserved
+        u32(Math.round(audioRate * 65536)), // 16.16 fixed sample rate
+      ]);
+      const entry =
+        this.audio.codec === 'opus'
+          ? box('Opus', sampleEntryFields, buildDOps(this.audio.description, audioRate, audioChannels))
+          : box(
+              'mp4a',
+              sampleEntryFields,
+              buildEsds(this.audio.description, audioRate, audioChannels, this.audio.bitrate),
+            );
+      audioStsd = fullBox('stsd', 0, 0, u32(1), entry);
+    }
 
     /**
      * Assemble `moov` for a given set of absolute chunk offsets.
      * All offset-dependent fields are fixed-width, so moov's length does not
      * change between the sizing pass and the final pass.
-     * @param {number[]} chunkOffsets
+     * @param {number[]} videoOffsets
+     * @param {number[]} audioOffsets
      */
-    const buildMoov = (chunkOffsets) => {
+    const buildMoov = (videoOffsets, audioOffsets) => {
       const mvhd = fullBox(
         'mvhd',
         0,
@@ -602,10 +946,15 @@ export class MP4Muxer {
         u32(0), u32(0), // reserved
         MATRIX,
         new Uint8Array(24), // pre_defined
-        u32(2), // next_track_ID
+        u32(hasAudio ? 3 : 2), // next_track_ID
       );
 
-      const tkhd = fullBox(
+      const url = fullBox('url ', 0, 1); // self-contained
+      const dref = fullBox('dref', 0, 0, u32(1), url);
+      const dinf = box('dinf', dref);
+
+      // --- Video track ----------------------------------------------------
+      const vTkhd = fullBox(
         'tkhd',
         0,
         0x000007, // enabled | in movie | in preview
@@ -621,7 +970,7 @@ export class MP4Muxer {
         u32(height * 65536),
       );
 
-      const mdhd = fullBox(
+      const vMdhd = fullBox(
         'mdhd',
         0,
         0,
@@ -632,7 +981,7 @@ export class MP4Muxer {
         u16(0),
       );
 
-      const hdlr = fullBox(
+      const vHdlr = fullBox(
         'hdlr',
         0,
         0,
@@ -643,9 +992,6 @@ export class MP4Muxer {
       );
 
       const vmhd = fullBox('vmhd', 0, 1, u16(0), u16(0), u16(0), u16(0));
-      const url = fullBox('url ', 0, 1); // self-contained
-      const dref = fullBox('dref', 0, 0, u32(1), url);
-      const dinf = box('dinf', dref);
 
       // VisualSampleEntry(avc1) -------------------------------------------
       const compressorName = new Uint8Array(32);
@@ -675,7 +1021,7 @@ export class MP4Muxer {
         pasp,
       );
 
-      const stsd = fullBox('stsd', 0, 0, u32(1), avc1);
+      const vStsd = fullBox('stsd', 0, 0, u32(1), avc1);
 
       // Decode timing: every sample lasts exactly one output frame.
       const stts = fullBox('stts', 0, 0, u32(1), u32(count), u32(frameDurationUs));
@@ -705,41 +1051,128 @@ export class MP4Muxer {
 
       const stsz = fullBox('stsz', 0, 0, u32(0), u32(count), ...sampleSizes.map((n) => u32(n)));
 
-      const stco = fullBox('stco', 0, 0, u32(count), ...chunkOffsets.map((n) => u32(n)));
+      const stco = fullBox('stco', 0, 0, u32(count), ...videoOffsets.map((n) => u32(n)));
 
-      const stbl = box('stbl', stsd, stts, ctts, stss, stsc, stsz, stco);
+      const stbl = box('stbl', vStsd, stts, ctts, stss, stsc, stsz, stco);
       const minf = box('minf', vmhd, dinf, stbl);
-      const mdia = box('mdia', mdhd, hdlr, minf);
-      const trak = box('trak', tkhd, mdia);
-      return box('moov', mvhd, trak);
+      const mdia = box('mdia', vMdhd, vHdlr, minf);
+      const videoTrak = box('trak', vTkhd, mdia);
+
+      // --- Audio track ----------------------------------------------------
+      let audioTrak = null;
+      if (hasAudio) {
+        const aTkhd = fullBox(
+          'tkhd',
+          0,
+          0x000007,
+          u32(0), u32(0),
+          u32(2), // track_ID
+          u32(0),
+          u32(movieDurationMs),
+          u32(0), u32(0),
+          u16(0), u16(0), // layer, alternate_group
+          u16(0x0100), u16(0), // volume 1.0, reserved
+          MATRIX,
+          u32(0), u32(0),
+        );
+        const aMdhd = fullBox(
+          'mdhd',
+          0,
+          0,
+          u32(0), u32(0),
+          u32(audioRate),
+          u32(audioDurationTicks),
+          u16(0x55c4),
+          u16(0),
+        );
+        const aHdlr = fullBox(
+          'hdlr',
+          0,
+          0,
+          u32(0),
+          ascii('soun'),
+          u32(0), u32(0), u32(0),
+          ascii('SoundHandler\0'),
+        );
+        const smhd = fullBox('smhd', 0, 0, u16(0), u16(0));
+
+        // Run-length encode audio sample durations.
+        const sttsEntries = [];
+        let run = 1;
+        for (let i = 1; i <= audioCount; i += 1) {
+          if (i < audioCount && audioDurations[i] === audioDurations[i - 1]) {
+            run += 1;
+          } else {
+            sttsEntries.push(u32(run), u32(audioDurations[i - 1]));
+            run = 1;
+          }
+        }
+        const aStts = fullBox('stts', 0, 0, u32(sttsEntries.length / 2), ...sttsEntries);
+        const aStsc = fullBox('stsc', 0, 0, u32(1), u32(1), u32(1), u32(1));
+        const aStsz = fullBox('stsz', 0, 0, u32(0), u32(audioCount), ...audioSizes.map((n) => u32(n)));
+        const aStco = fullBox('stco', 0, 0, u32(audioCount), ...audioOffsets.map((n) => u32(n)));
+        const aStbl = box('stbl', audioStsd, aStts, aStsc, aStsz, aStco);
+        const aMinf = box('minf', smhd, dinf, aStbl);
+        const aMdia = box('mdia', aMdhd, aHdlr, aMinf);
+        audioTrak = box('trak', aTkhd, aMdia);
+      }
+
+      return box('moov', mvhd, videoTrak, audioTrak);
     };
 
-    // Pass 1: measure moov with placeholder offsets.
-    const placeholderOffsets = new Array(count).fill(0);
-    const moovSizePass = buildMoov(placeholderOffsets);
+    // --- Interleave payload samples by timestamp (preserving track order) --
+    /** @type {Array<{kind:'video'|'audio', index:number, data:Uint8Array}>} */
+    const payloadItems = [];
+    if (hasAudio) {
+      let vi = 0;
+      let ai = 0;
+      while (vi < count || ai < audioCount) {
+        const video = vi < count ? this.samples[vi] : null;
+        const audio = ai < audioCount ? this.audioSamples[ai] : null;
+        if (video && (!audio || video.timestampUs <= audio.timestampUs)) {
+          payloadItems.push({ kind: 'video', index: vi, data: video.data });
+          vi += 1;
+        } else {
+          payloadItems.push({ kind: 'audio', index: ai, data: audio.data });
+          ai += 1;
+        }
+      }
+    } else {
+      for (let i = 0; i < count; i += 1) {
+        payloadItems.push({ kind: 'video', index: i, data: this.samples[i].data });
+      }
+    }
 
-    // Pass 2: absolute file offsets. The video payload starts right after
+    // Pass 1: measure moov with placeholder offsets.
+    const moovSizePass = buildMoov(
+      new Array(count).fill(0),
+      new Array(audioCount).fill(0),
+    );
+
+    // Pass 2: absolute file offsets. Payload starts right after
     // ftyp + moov + the 8-byte mdat header.
     const mdatPayloadStart = ftyp.byteLength + moovSizePass.byteLength + 8;
-    const chunkOffsets = new Array(count);
+    const videoOffsets = new Array(count);
+    const audioOffsets = new Array(audioCount);
     let byteCursor = mdatPayloadStart;
     let mediaPayloadSize = 0;
-    for (let i = 0; i < count; i += 1) {
-      chunkOffsets[i] = byteCursor;
-      byteCursor += sampleSizes[i];
-      mediaPayloadSize += sampleSizes[i];
+    for (const item of payloadItems) {
+      if (item.kind === 'video') videoOffsets[item.index] = byteCursor;
+      else audioOffsets[item.index] = byteCursor;
+      byteCursor += item.data.byteLength;
+      mediaPayloadSize += item.data.byteLength;
     }
     if (byteCursor > 0xffffffff) {
       throw new Error('Export is larger than 4 GB; MP4 export is limited to 32-bit offsets.');
     }
 
-    const moov = buildMoov(chunkOffsets);
+    const moov = buildMoov(videoOffsets, audioOffsets);
     if (moov.byteLength !== moovSizePass.byteLength) {
       throw new Error('Internal MP4 layout error: moov size changed between passes.');
     }
 
     const mdatHeader = concat([u32(8 + mediaPayloadSize), ascii('mdat')]);
-    const parts = [ftyp, moov, mdatHeader, ...this.samples.map((sample) => sample.data)];
+    const parts = [ftyp, moov, mdatHeader, ...payloadItems.map((item) => item.data)];
     return new Blob(parts, { type: 'video/mp4' });
   }
 }

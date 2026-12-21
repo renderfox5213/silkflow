@@ -35,6 +35,12 @@ import {
   hasWebCodecsEncoder,
 } from './muxer.js';
 import { generateDemoClip } from './demo.js';
+import {
+  decodeSourceAudio,
+  encodeAudioTrack,
+  pickAudioCodec,
+  hasAudioEncoder,
+} from './audio.js';
 
 /* -------------------------------------------------------------------------- */
 /*  DOM                                                                        */
@@ -109,6 +115,11 @@ const el = {
   decayValue: $('decay-value'),
   containerControl: $('container-control'),
   qualitySelect: $('quality-select'),
+  outWidth: $('out-width'),
+  outHeight: $('out-height'),
+  videoBitrate: $('video-bitrate'),
+  audioBitrate: $('audio-bitrate'),
+  includeAudio: $('audio-select'),
   exportNote: document.querySelector('.export-note'),
   exportBtn: $('export-btn'),
   exportBtnLabel: $('export-btn-label'),
@@ -120,6 +131,7 @@ const el = {
   exportProgressFill: $('export-progress-fill'),
   exportPhase: $('export-phase'),
   exportEta: $('export-eta'),
+  exportStopwatch: $('export-stopwatch'),
   etaBadge: $('eta-badge'),
   exportResult: $('export-result'),
   resultTitle: $('result-title'),
@@ -142,7 +154,11 @@ const el = {
   menuExportBtn: $('menu-export-btn'),
   menuCloseProjectBtn: $('menu-close-project-btn'),
   settingsQuality: $('settings-quality'),
-  settingsResolution: $('settings-resolution'),
+  settingsWidth: $('settings-width'),
+  settingsHeight: $('settings-height'),
+  settingsVideoBitrate: $('settings-video-bitrate'),
+  settingsAudioBitrate: $('settings-audio-bitrate'),
+  settingsAudio: $('settings-audio'),
   settingsPreview: $('settings-preview'),
 };
 
@@ -161,6 +177,8 @@ const MAX_SUBFRAMES = 15;
 const MIN_OUTPUT_FPS = 1;
 const MAX_OUTPUT_FPS = 3840;
 const QUALITY_FACTORS = { standard: 0.05, high: 0.09, master: 0.16 };
+const FALLBACK_MAX_DIMENSION = 8192;
+const AUDIO_BITRATE_DEFAULT = 160;
 
 const MODE_COPY = {
   crossfade:
@@ -193,7 +211,11 @@ const state = {
   decay: 0.55,
   container: 'webm',
   quality: 'high',
-  exportScale: 1,
+  outputWidth: null,
+  outputHeight: null,
+  videoBitrateKbps: null,
+  audioBitrateKbps: AUDIO_BITRATE_DEFAULT,
+  keepAudio: true,
   previewQuality: 'auto',
   availability: { webm: false, mp4: false },
   pausedFrame: 0,
@@ -274,11 +296,77 @@ function nearlyEqual(value, a, b = 0.03) {
   return Math.abs(value - a) <= b;
 }
 
-/** Bitrate in bits/s from frame size, cadence and quality. */
-function computeBitrate(src, outFps, quality) {
+/** Round to the nearest positive even pixel dimension. */
+function evenDimension(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 2;
+  return Math.max(2, Math.round(n / 2) * 2);
+}
+
+/** Largest texture / renderbuffer side the active renderer can handle. */
+function maxOutputSize(renderer = state.renderer) {
+  let maxSize = FALLBACK_MAX_DIMENSION;
+  if (renderer?.gl) {
+    try {
+      const gl = renderer.gl;
+      maxSize = Math.min(
+        gl.getParameter(gl.MAX_TEXTURE_SIZE) || maxSize,
+        gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || maxSize,
+        ...Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS) || [maxSize, maxSize]),
+      );
+    } catch {
+      /* keep the conservative default */
+    }
+  }
+  return Math.max(2, Math.floor(maxSize / 2) * 2);
+}
+
+/**
+ * Clamp/snap requested dimensions to even values that fit the renderer while
+ * keeping the source aspect ratio when one side has to be reduced.
+ * @param {object} src
+ * @param {{width?:number|null,height?:number|null}} [requested]
+ * @param {number} [maxSize]
+ */
+function resolveOutputDimensions(src, requested = null, maxSize = FALLBACK_MAX_DIMENSION) {
+  const reqW = requested?.width ?? state.outputWidth ?? src.width;
+  const reqH = requested?.height ?? state.outputHeight ?? src.height;
+  let width = evenDimension(reqW);
+  let height = evenDimension(reqH);
+  const limit = Math.max(2, Math.floor(maxSize / 2) * 2);
+  if (width > limit || height > limit) {
+    const scale = Math.min(limit / width, limit / height);
+    width = evenDimension(width * scale);
+    height = evenDimension(height * scale);
+  }
+  if (requested && requested.strictAspect && src?.width && src?.height) {
+    // Keep aspect ratio exact when clamping an edited side.
+    if (requested.lockAxis === 'width') {
+      height = evenDimension((width * src.height) / src.width);
+    } else if (requested.lockAxis === 'height') {
+      width = evenDimension((height * src.width) / src.height);
+    }
+    if (width > limit || height > limit) {
+      const scale = Math.min(limit / width, limit / height);
+      width = evenDimension(width * scale);
+      height = evenDimension(height * scale);
+    }
+  }
+  return { width: Math.max(2, width), height: Math.max(2, height) };
+}
+
+/** Dimensions currently configured in the UI. */
+function currentOutputDimensions(src = state.source, renderer = state.renderer) {
+  if (!src) return { width: 2, height: 2 };
+  return resolveOutputDimensions(src, null, maxOutputSize(renderer));
+}
+
+/** Bitrate in bits/s from output frame size, cadence, quality or explicit override. */
+function computeBitrate(src, outFps, quality, dims = null, overrideKbps = state.videoBitrateKbps) {
+  if (Number.isFinite(overrideKbps) && overrideKbps > 0) return Math.round(overrideKbps * 1000);
   const factor = QUALITY_FACTORS[quality] || QUALITY_FACTORS.high;
-  const scale = state.exportScale || 1;
-  return Math.round(clamp(src.width * scale * src.height * scale * outFps * factor, 1_000_000, 80_000_000));
+  const size = dims || currentOutputDimensions(src);
+  return Math.round(clamp(size.width * size.height * outFps * factor, 1_000_000, 80_000_000));
 }
 
 /** Rough preflight estimate (seconds) shown before an export starts. */
@@ -286,11 +374,117 @@ function estimateExportSeconds(src) {
   if (!src) return 0;
   const outFrames = currentOutFrames(src);
   const srcFrames = src.frameCount;
-  const renderPerFrame = state.mode === 'flow' ? 0.018 : state.mode === 'trail' ? 0.014 : 0.009;
-  const flowPerSource = state.mode === 'flow' ? 0.012 : 0;
+  const dims = currentOutputDimensions(src);
+  const pixelRatio = clamp((dims.width * dims.height) / Math.max(1, src.width * src.height), 0.15, 4);
+  const renderPerFrame =
+    (state.mode === 'flow' ? 0.018 : state.mode === 'trail' ? 0.014 : 0.009) * pixelRatio;
+  const flowPerSource = state.mode === 'flow' ? 0.012 * pixelRatio : 0;
   const encodePerFrame = state.container === 'mp4' ? 0.006 : 0.009;
-  const seconds = 0.9 + outFrames * renderPerFrame + srcFrames * (0.035 + flowPerSource) + outFrames * encodePerFrame;
+  const audioSeconds = state.keepAudio ? src.duration * 0.015 + 0.35 : 0;
+  const seconds =
+    0.9 +
+    outFrames * renderPerFrame +
+    srcFrames * (0.035 + flowPerSource) +
+    outFrames * encodePerFrame +
+    audioSeconds;
   return Math.max(1.5, seconds);
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Stopwatch & rolling ETA                                                    */
+/* -------------------------------------------------------------------------- */
+
+let stopwatchTimer = null;
+
+/** @param {number} seconds */
+function formatStopwatch(seconds) {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const total = Math.floor(safe);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(secs).padStart(2, '0')}`;
+}
+
+/** @param {number} seconds */
+function renderStopwatch(seconds) {
+  if (!el.exportStopwatch) return;
+  el.exportStopwatch.textContent = `⏱ ${formatStopwatch(seconds)}`;
+}
+
+/** @param {number} [startedAt] */
+function startStopwatch(startedAt = performance.now()) {
+  stopStopwatch();
+  const origin = startedAt;
+  renderStopwatch(0);
+  stopwatchTimer = window.setInterval(() => {
+    renderStopwatch((performance.now() - origin) / 1000);
+  }, 200);
+}
+
+/** @param {number|null} [finalSeconds] */
+function stopStopwatch(finalSeconds = null) {
+  if (stopwatchTimer !== null) {
+    window.clearInterval(stopwatchTimer);
+    stopwatchTimer = null;
+  }
+  if (finalSeconds !== null) renderStopwatch(finalSeconds);
+}
+
+/**
+ * Rolling-window ETA estimator. Uses the throughput over roughly the last six
+ * seconds of samples instead of the whole-run average, so startup latency or a
+ * brief slow patch doesn't leave a stale ETA. The rate is lightly smoothed.
+ */
+function createEtaTracker({ windowSeconds = 6 } = {}) {
+  const samples = [];
+  let smoothedRate = 0;
+  return {
+    reset() {
+      samples.length = 0;
+      smoothedRate = 0;
+    },
+    /**
+     * @param {number} progress 0..1
+     * @param {number} elapsed seconds
+     * @returns {number|null} seconds remaining, or null while estimating
+     */
+    update(progress, elapsed) {
+      if (!Number.isFinite(progress) || !Number.isFinite(elapsed)) return null;
+      const p = clamp(progress, 0, 1);
+      const t = Math.max(0, elapsed);
+      if (p <= 0 || p >= 1) return p >= 1 ? 0 : null;
+      const last = samples[samples.length - 1];
+      if (last && p < last.p - 0.002) {
+        samples.length = 0;
+        smoothedRate = 0;
+      }
+      const prev = samples[samples.length - 1];
+      if (!prev || t - prev.t >= 0.15 || p - prev.p >= 0.004) {
+        samples.push({ t, p });
+      }
+      const cutoff = t - windowSeconds;
+      while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
+
+      let rate = 0;
+      if (samples.length >= 2) {
+        const first = samples[0];
+        const lastSample = samples[samples.length - 1];
+        const dt = lastSample.t - first.t;
+        const dp = lastSample.p - first.p;
+        if (dt > 0.05 && dp > 0) rate = dp / dt;
+      }
+      if (!(rate > 0)) return null;
+
+      smoothedRate = smoothedRate > 0 ? smoothedRate * 0.62 + rate * 0.38 : rate;
+      if (!(smoothedRate > 0)) return null;
+      const eta = (1 - p) / smoothedRate;
+      return Number.isFinite(eta) ? Math.max(0, eta) : null;
+    },
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -391,6 +585,17 @@ const cadenceControls = [
   el.angleRange,
   el.decayRange,
   el.qualitySelect,
+  el.outWidth,
+  el.outHeight,
+  el.videoBitrate,
+  el.audioBitrate,
+  el.includeAudio,
+  el.settingsQuality,
+  el.settingsWidth,
+  el.settingsHeight,
+  el.settingsVideoBitrate,
+  el.settingsAudioBitrate,
+  el.settingsAudio,
 ];
 
 /** @param {boolean} enabled */
@@ -443,6 +648,13 @@ function resetControlsToEmpty() {
   el.exportBtnEta.textContent = '—';
   el.subInput.value = '2';
   el.targetFps.value = '90';
+  state.outputWidth = null;
+  state.outputHeight = null;
+  if (el.outWidth) el.outWidth.value = '';
+  if (el.outHeight) el.outHeight.value = '';
+  if (el.settingsWidth) el.settingsWidth.value = '';
+  if (el.settingsHeight) el.settingsHeight.value = '';
+  stopStopwatch(0);
   if (el.exportHint) el.exportHint.textContent = EXPORT_HINT_DEFAULT;
   el.stageHint.textContent = 'Press play to watch frames bloom in real time';
   closeExportModal({ restoreFocus: false });
@@ -503,6 +715,11 @@ function applySourceToUI(src) {
   el.previewFrame.style.setProperty('--ar', String(Math.max(0.1, src.width / Math.max(1, src.height))));
   populateSourceCard(src);
   el.fpsHelpOverride = null;
+  const initialDims = resolveOutputDimensions(src, { width: src.width, height: src.height }, maxOutputSize(state.renderer));
+  state.outputWidth = initialDims.width;
+  state.outputHeight = initialDims.height;
+  syncDimensionInputs();
+  syncExportOptionControls();
 
   setCadenceControlsEnabled(true);
   // Container buttons are re-enabled only after codec probing succeeds.
@@ -775,9 +992,17 @@ function updateContainerUI() {
     if (!available) btn.title = `No ${CONTAINER_INFO[container]?.codecLabel || ''} encoder is available in this browser.`;
     else btn.removeAttribute('title');
   }
-  if (!hasWebCodecsEncoder()) {
-    el.exportNote.textContent =
-      'This browser does not expose WebCodecs video encoding, so export is unavailable here — the live preview still works.';
+  if (el.exportNote) {
+    if (!hasWebCodecsEncoder()) {
+      el.exportNote.textContent =
+        'This browser does not expose WebCodecs video encoding, so export is unavailable here — the live preview still works.';
+    } else if (!hasAudioEncoder()) {
+      el.exportNote.textContent =
+        'Resolution stays aspect-locked and even. Audio encoding is unavailable in this browser, so exports will be video-only.';
+    } else {
+      el.exportNote.textContent =
+        'Aspect-locked, even dimensions. Source audio is kept and muxed on-device (Opus for WebM; AAC for MP4, with Opus fallback).';
+    }
   }
   updateSummaryFormat();
 }
@@ -787,8 +1012,118 @@ function updateSummaryFormat() {
   if (!el.summaryFormat) return;
   const info = CONTAINER_INFO[state.container] || CONTAINER_INFO.webm;
   const quality = QUALITY_LABEL[state.quality] || 'High';
-  const pct = Math.round((state.exportScale || 1) * 100);
-  el.summaryFormat.textContent = `${info.label} · ${info.codecShort} · ${quality}${pct < 100 ? ` · ${pct}%` : ''}`;
+  const parts = [info.label, info.codecShort, quality];
+  if (state.source) {
+    const dims = currentOutputDimensions(state.source);
+    parts.push(`${dims.width}×${dims.height}`);
+    parts.push(state.keepAudio ? `audio ${state.audioBitrateKbps}k` : 'muted');
+  }
+  el.summaryFormat.textContent = parts.join(' · ');
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Resolution / bitrate / audio controls                                      */
+/* -------------------------------------------------------------------------- */
+
+function syncDimensionInputs(preserve = null) {
+  const w = state.outputWidth != null ? String(evenDimension(state.outputWidth)) : '';
+  const h = state.outputHeight != null ? String(evenDimension(state.outputHeight)) : '';
+  if (el.outWidth && preserve !== el.outWidth) el.outWidth.value = w;
+  if (el.outHeight && preserve !== el.outHeight) el.outHeight.value = h;
+  if (el.settingsWidth && preserve !== el.settingsWidth) el.settingsWidth.value = w;
+  if (el.settingsHeight && preserve !== el.settingsHeight) el.settingsHeight.value = h;
+}
+
+function syncExportOptionControls() {
+  if (el.videoBitrate) el.videoBitrate.value = state.videoBitrateKbps == null ? 'auto' : String(state.videoBitrateKbps);
+  if (el.settingsVideoBitrate) {
+    el.settingsVideoBitrate.value = state.videoBitrateKbps == null ? 'auto' : String(state.videoBitrateKbps);
+  }
+  if (el.audioBitrate) el.audioBitrate.value = String(state.audioBitrateKbps);
+  if (el.settingsAudioBitrate) el.settingsAudioBitrate.value = String(state.audioBitrateKbps);
+  if (el.includeAudio) el.includeAudio.value = state.keepAudio ? 'keep' : 'mute';
+  if (el.settingsAudio) el.settingsAudio.value = state.keepAudio ? 'keep' : 'mute';
+}
+
+/**
+ * Apply an edit to width or height while keeping the source aspect ratio and
+ * even output dimensions. `preserve` is the field the user is typing in so its
+ * raw text isn't overwritten until commit/blur.
+ */
+function applyDimensionEdit(axis, rawValue, { commit = false, preserve = null } = {}) {
+  const src = state.source;
+  if (!src || state.exportRunning) return;
+  const raw = Number(rawValue);
+  if (!Number.isFinite(raw) || raw < 2) {
+    if (commit) syncDimensionInputs();
+    return;
+  }
+  const maxSize = maxOutputSize(state.renderer);
+  let width;
+  let height;
+  if (axis === 'width') {
+    width = evenDimension(raw);
+    height = evenDimension((width * src.height) / src.width);
+  } else {
+    height = evenDimension(raw);
+    width = evenDimension((height * src.width) / src.height);
+  }
+  const resolved = resolveOutputDimensions(src, { width, height, strictAspect: false }, maxSize);
+  width = resolved.width;
+  height = resolved.height;
+  if (width > maxSize || height > maxSize) {
+    const scale = Math.min(maxSize / width, maxSize / height);
+    width = evenDimension(width * scale);
+    height = evenDimension(height * scale);
+  }
+  state.outputWidth = Math.max(2, width);
+  state.outputHeight = Math.max(2, height);
+  if (commit) {
+    syncDimensionInputs();
+  } else {
+    syncDimensionInputs(preserve);
+  }
+  updateEstimate();
+  updateSummaryFormat();
+}
+
+function handleDimensionControl(axis, input) {
+  if (!input) return;
+  // The active field stays untouched while typing; the counterpart updates live.
+  applyDimensionEdit(axis, input.value, { commit: false, preserve: input });
+}
+
+function normalizeDimensionControl(axis, input) {
+  if (!input) return;
+  applyDimensionEdit(axis, input.value, { commit: true });
+  if (input.value === '' && state.source) syncDimensionInputs();
+}
+
+function setVideoBitrate(value) {
+  if (state.exportRunning) return;
+  const parsed = value === 'auto' || value === '' ? null : Number(value);
+  state.videoBitrateKbps = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  syncExportOptionControls();
+  updateEstimate();
+  updateSummaryFormat();
+}
+
+function setAudioBitrate(value) {
+  if (state.exportRunning) return;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return;
+  state.audioBitrateKbps = clamp(Math.round(parsed), 32, 512);
+  syncExportOptionControls();
+  updateEstimate();
+  updateSummaryFormat();
+}
+
+function setKeepAudio(value) {
+  if (state.exportRunning) return;
+  state.keepAudio = value !== 'mute';
+  syncExportOptionControls();
+  updateEstimate();
+  updateSummaryFormat();
 }
 
 /** True when the output would actually differ from the source cadence. */
@@ -1537,27 +1872,11 @@ async function handleDemo() {
  * Output dimensions must be even for H.264 / VP9 and must fit inside the
  * renderer's maximum texture / renderbuffer size.
  * @param {object} src
- * @param {SilkRenderer} renderer
+ * @param {SilkRenderer|null} renderer
+ * @param {{width?:number,height?:number}} [requested]
  */
-function computeOutputDimensions(src, renderer) {
-  let maxSize = 8192;
-  if (renderer.gl) {
-    try {
-      const gl = renderer.gl;
-      maxSize = Math.min(
-        gl.getParameter(gl.MAX_TEXTURE_SIZE) || maxSize,
-        gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || maxSize,
-        ...Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS) || [maxSize, maxSize]),
-      );
-    } catch {
-      /* keep the conservative default */
-    }
-  }
-  const userScale = state.exportScale || 1;
-  const scale = Math.min(userScale, maxSize / src.width, maxSize / src.height);
-  const width = Math.max(2, Math.floor((src.width * scale) / 2) * 2);
-  const height = Math.max(2, Math.floor((src.height * scale) / 2) * 2);
-  return { width, height };
+function computeOutputDimensions(src, renderer, requested = null) {
+  return resolveOutputDimensions(src, requested, maxOutputSize(renderer));
 }
 
 /** @param {string} filename */
@@ -1606,7 +1925,10 @@ async function runExport() {
   const shutter = shutterFramesFromAngle(state.angle, src.fps, outFps);
   const outFrames = currentOutFrames(src);
   const intervals = Math.max(0, src.frameCount - 1);
-  const bitrate = computeBitrate(src, outFps, quality);
+  const plannedDims = resolveOutputDimensions(src, null, maxOutputSize(state.renderer));
+  const plannedBitrate = computeBitrate(src, outFps, quality, plannedDims, state.videoBitrateKbps);
+  const keepAudio = state.keepAudio;
+  const audioBitrateKbps = state.audioBitrateKbps;
   const info = CONTAINER_INFO[container];
   const keyEvery = Math.max(1, Math.round(outFps * 2));
 
@@ -1635,7 +1957,7 @@ async function runExport() {
   setExportModalCopy({
     stateLabel: 'Rendering',
     title: 'Rendering your video',
-    desc: `${src.file?.name || src.name} → ${formatFps(outFps)} fps · ${outFrames.toLocaleString('en-US')} frames · ${info.label} / ${info.codecLabel} · ${MODE_LABEL[mode] || 'Processed'}`,
+    desc: `${src.file?.name || src.name} → ${plannedDims.width}×${plannedDims.height} · ${formatFps(outFps)} fps · ${outFrames.toLocaleString('en-US')} frames · ${info.label} / ${info.codecLabel} · ${MODE_LABEL[mode] || 'Processed'}${keepAudio ? ' · audio' : ' · muted'}`,
   });
   el.exportStatus.hidden = false;
   el.exportResult.hidden = true;
@@ -1651,6 +1973,7 @@ async function runExport() {
   el.exportBtnEta.textContent = 'Preparing…';
   el.etaBadge.textContent = 'ETA …';
   openExportModal();
+  startStopwatch(startedAt);
   setStatus('exporting', 'Preparing export');
 
   let lastPaint = 0;
@@ -1681,22 +2004,73 @@ async function runExport() {
   let blob = null;
   let encoderError = null;
   let outcome = 'none';
+  let outW = plannedDims.width;
+  let outH = plannedDims.height;
+  let bitrate = plannedBitrate;
+  /** @type {null | {choice:any, buffer:AudioBuffer, channels:number, bitrate:number}} */
+  let audioPlan = null;
+  let audioStatus = keepAudio ? 'video only' : 'muted';
+  let audioNote = null;
 
   try {
     paint(0, 'Preparing renderer…', null, true);
     el.exportEta.textContent = 'Estimating…';
 
+    // Decode source audio first so a missing/unsupported track falls back to a
+    // video-only export before any frames are rendered.
+    if (keepAudio) {
+      if (!hasAudioEncoder()) {
+        audioStatus = 'video only';
+        audioNote = 'No WebCodecs audio encoder is available — exported video only.';
+      } else {
+        paint(0.003, 'Decoding source audio…', null, true);
+        el.exportEta.textContent = 'Estimating…';
+        const audioSource = src.file || src.blob || null;
+        let decoded = null;
+        try {
+          decoded = await decodeSourceAudio(audioSource);
+        } catch (error) {
+          if (signal.aborted || isAbortError(error)) throw error;
+          decoded = null;
+        }
+        if (signal.aborted) throw abortError();
+        if (decoded && decoded.duration > 0.002) {
+          const channels = decoded.numberOfChannels === 1 ? 1 : 2;
+          const choice = await pickAudioCodec(container, {
+            channels,
+            bitrate: audioBitrateKbps * 1000,
+          });
+          if (signal.aborted) throw abortError();
+          if (choice) {
+            audioPlan = { choice, buffer: decoded, channels, bitrate: audioBitrateKbps * 1000 };
+            audioStatus = `${choice.label} audio`;
+            if (choice.fallback) {
+              audioNote = 'AAC encoding is unavailable in this browser — using Opus audio in the MP4 container.';
+            }
+          } else {
+            audioStatus = 'video only';
+            audioNote = `No ${container === 'mp4' ? 'AAC/Opus' : 'Opus'} audio encoder is available — exported video only.`;
+          }
+        } else {
+          audioStatus = 'video only';
+          audioNote = 'No decodable source audio track was found — exported video only.';
+        }
+      }
+      if (signal.aborted) throw abortError();
+    }
+
     const exportCanvas = document.createElement('canvas');
     exportRenderer = new SilkRenderer(exportCanvas, { preserveDrawingBuffer: true, preferWebGL: true });
-    const dims = computeOutputDimensions(src, exportRenderer);
-    const outW = dims.width;
-    const outH = dims.height;
+    const dims = computeOutputDimensions(src, exportRenderer, { width: plannedDims.width, height: plannedDims.height });
+    outW = dims.width;
+    outH = dims.height;
+    bitrate = computeBitrate(src, outFps, quality, dims, state.videoBitrateKbps);
     exportRenderer.resize(outW, outH);
     exportCanvas.width = outW;
     exportCanvas.height = outH;
 
     if (signal.aborted) throw abortError();
-    paint(0.005, 'Choosing encoder…', null, true);
+    paint(0.01, 'Choosing encoder…', null, true);
     const choice = await pickVideoCodec(container, outW, outH, outFps, bitrate);
     if (signal.aborted) throw abortError();
     if (!choice) {
@@ -1706,10 +2080,26 @@ async function runExport() {
       );
     }
 
+    const audioMuxConfig = audioPlan
+      ? container === 'mp4'
+        ? {
+            codec: audioPlan.choice.muxerCodec,
+            sampleRate: 48000,
+            channels: audioPlan.channels,
+            bitrate: audioPlan.bitrate,
+          }
+        : {
+            codecId: 'A_OPUS',
+            sampleRate: 48000,
+            channels: audioPlan.channels,
+            bitrate: audioPlan.bitrate,
+          }
+      : null;
+
     muxer =
       container === 'mp4'
-        ? new MP4Muxer({ width: outW, height: outH, frameRate: outFps })
-        : new WebMMuxer({ width: outW, height: outH, frameRate: outFps, codecId: choice.muxerCodec });
+        ? new MP4Muxer({ width: outW, height: outH, frameRate: outFps, audio: audioMuxConfig })
+        : new WebMMuxer({ width: outW, height: outH, frameRate: outFps, codecId: choice.muxerCodec, audio: audioMuxConfig });
 
     encoder = new VideoEncoder({
       output: (chunk, metadata) => {
@@ -1743,6 +2133,9 @@ async function runExport() {
     if (signal.aborted) throw abortError();
     exportRenderer.reset(exportVideo);
 
+    // Reserve room for audio encoding and muxing when audio will be written.
+    const videoEnd = audioPlan ? 0.925 : 0.985;
+    const etaTracker = createEtaTracker();
     let outIndex = 0;
 
     /** Render, encode, and release one output frame. */
@@ -1769,9 +2162,10 @@ async function runExport() {
         await delay(2);
       }
 
-      const progress = 0.02 + 0.965 * (outIndex / outFrames);
+      const videoFraction = outIndex / outFrames;
+      const progress = 0.02 + (videoEnd - 0.02) * videoFraction;
       const elapsed = (performance.now() - startedAt) / 1000;
-      const eta = outIndex > 2 ? Math.max(0, (elapsed * (1 - progress)) / progress) : null;
+      const eta = etaTracker.update(videoFraction, elapsed);
       paint(progress, `Rendering & encoding · ${outIndex.toLocaleString('en-US')} / ${outFrames.toLocaleString('en-US')} frames`, eta, false);
 
       // Yield to the event loop regularly so Cancel and the progress bar stay live.
@@ -1802,8 +2196,7 @@ async function runExport() {
     if (signal.aborted) throw abortError();
     if (encoderError) throw encoderError;
 
-    const elapsedBeforeFlush = (performance.now() - startedAt) / 1000;
-    updateExportProgressDom(0.988, 'Flushing encoder…', elapsedBeforeFlush);
+    updateExportProgressDom(videoEnd + 0.002, 'Flushing encoder…', 0);
     el.exportEta.textContent = 'Flushing encoder…';
     el.etaBadge.textContent = 'Finalising';
     el.exportBtnEta.textContent = 'Flushing…';
@@ -1813,8 +2206,51 @@ async function runExport() {
     if (encoderError) throw encoderError;
     encoder.close();
 
-    const elapsedFinal = (performance.now() - startedAt) / 1000;
-    updateExportProgressDom(0.996, 'Writing container…', elapsedFinal);
+    // Encode the source audio after the video pass. Chunks are buffered until
+    // the encoder flushes cleanly, so a runtime audio failure can be discarded
+    // without leaving a half-written audio track in the muxer.
+    if (audioPlan) {
+      if (signal.aborted) throw abortError();
+      paint(videoEnd + 0.004, 'Encoding audio…', null, true);
+      el.exportEta.textContent = 'Encoding audio…';
+      const audioStart = performance.now();
+      const audioTracker = createEtaTracker();
+      let lastAudioPaint = 0;
+      try {
+        const encoded = await encodeAudioTrack(audioPlan.buffer, outFrames / outFps, audioPlan.choice, {
+          signal,
+          onProgress: (fraction) => {
+            const now = performance.now();
+            if (now - lastAudioPaint < 75 && fraction < 1) return;
+            lastAudioPaint = now;
+            const overall = videoEnd + 0.006 + 0.058 * fraction;
+            const eta = audioTracker.update(fraction, (now - audioStart) / 1000);
+            paint(overall, `Encoding audio · ${Math.round(fraction * 100)}%`, eta, false);
+          },
+        });
+        if (signal.aborted) throw abortError();
+        for (const item of encoded.chunks) muxer.addAudioChunk(item.chunk, item.metadata);
+        audioStatus = encoded.fallback
+          ? `${encoded.label} audio (AAC unavailable)`
+          : `${encoded.label} audio`;
+        if (encoded.fallback) {
+          audioNote = 'AAC encoding is unavailable in this browser — using Opus audio in the MP4 container.';
+        }
+      } catch (audioError) {
+        if (signal.aborted || isAbortError(audioError)) throw audioError;
+        console.warn('[SilkFlow] Audio encoding failed; exporting video only:', audioError);
+        audioStatus = 'video only';
+        audioNote = `Audio encoding failed — exported video only (${audioError?.message || audioError}).`;
+        toast(audioNote, 'warn', 5600);
+      }
+    }
+
+    if (signal.aborted) throw abortError();
+    paint(0.992, audioPlan ? 'Muxing audio & video…' : 'Writing container…', null, true);
+    el.exportEta.textContent = 'Writing container…';
+    el.etaBadge.textContent = 'Finalising';
+    el.exportBtnEta.textContent = 'Writing…';
+    setStatus('exporting', 'Writing container');
     blob = muxer.finalize();
     if (!blob || blob.size === 0) throw new Error('The encoder produced an empty file.');
     if (signal.aborted) throw abortError();
@@ -1824,16 +2260,17 @@ async function runExport() {
     state.resultUrl = url;
     const size = formatBytes(blob.size);
     const elapsed = (performance.now() - startedAt) / 1000;
+    stopStopwatch(elapsed);
 
     outcome = 'success';
     paint(1, `Done — ${outFrames.toLocaleString('en-US')} frames at ${formatFps(outFps)} fps`, elapsed, true);
-    el.exportEta.textContent = `Completed in ${formatEta(elapsed)}`;
+    el.exportEta.textContent = `Completed in ${formatStopwatch(elapsed)}`;
     el.etaBadge.textContent = 'Done';
     el.exportBtnEta.textContent = 'Ready to save';
     el.exportBtnLabel.textContent = 'Export video';
     el.resultTitle.textContent = 'Export ready';
-    el.resultMeta.textContent = `${outFrames.toLocaleString('en-US')} frames · ${size} · ${formatEta(elapsed)}`;
-    el.resultMeta.title = filename;
+    el.resultMeta.textContent = `${outW}×${outH} · ${outFrames.toLocaleString('en-US')} frames · ${size} · ${formatStopwatch(elapsed)} · ${audioStatus}`;
+    el.resultMeta.title = audioNote ? `${filename}\n${audioNote}` : filename;
     el.resultLink.href = url;
     el.resultLink.download = filename;
     el.resultLink.hidden = false;
@@ -1845,7 +2282,7 @@ async function runExport() {
     setExportModalCopy({
       stateLabel: 'Ready',
       title: 'Export ready',
-      desc: `${filename} — the download has started automatically.`,
+      desc: `${filename} — the download has started automatically.${audioNote ? ` ${audioNote}` : ''}`,
     });
     setStatus('done', 'Export ready');
     triggerDownload(filename, url);
@@ -1859,6 +2296,8 @@ async function runExport() {
     toast(`Export ready — ${filename} (${size}).`, 'ok', 5200);
   } catch (error) {
     const cancelled = signal.aborted || isAbortError(error);
+    const elapsed = (performance.now() - startedAt) / 1000;
+    stopStopwatch(elapsed);
     outcome = cancelled ? 'cancel' : 'error';
     if (cancelled) {
       paint(Math.max(0, state.exportFraction), 'Export cancelled', null, true);
@@ -1887,6 +2326,7 @@ async function runExport() {
       toast(`Export failed: ${message}`, 'error', 6500);
     }
   } finally {
+    stopStopwatch();
     if (frame) {
       try {
         frame.close();
@@ -2086,13 +2526,36 @@ function bindEvents() {
     updateEstimate();
     updateSummaryFormat();
   });
-  el.settingsResolution?.addEventListener('change', () => {
-    if (state.exportRunning) return;
-    const value = Number(el.settingsResolution.value);
-    state.exportScale = value === 0.75 || value === 0.5 ? value : 1;
-    updateEstimate();
-    updateSummaryFormat();
-  });
+  /* ---------- Resolution, bitrate & audio controls ----------------------- */
+  const bindDimension = (axis, input) => {
+    if (!input) return;
+    input.addEventListener('input', () => {
+      if (state.exportRunning) return;
+      handleDimensionControl(axis, input);
+    });
+    input.addEventListener('change', () => {
+      if (state.exportRunning) return;
+      normalizeDimensionControl(axis, input);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        input.blur();
+      }
+    });
+  };
+  bindDimension('width', el.outWidth);
+  bindDimension('height', el.outHeight);
+  bindDimension('width', el.settingsWidth);
+  bindDimension('height', el.settingsHeight);
+
+  el.videoBitrate?.addEventListener('change', () => setVideoBitrate(el.videoBitrate.value));
+  el.settingsVideoBitrate?.addEventListener('change', () => setVideoBitrate(el.settingsVideoBitrate.value));
+  el.audioBitrate?.addEventListener('change', () => setAudioBitrate(el.audioBitrate.value));
+  el.settingsAudioBitrate?.addEventListener('change', () => setAudioBitrate(el.settingsAudioBitrate.value));
+  el.includeAudio?.addEventListener('change', () => setKeepAudio(el.includeAudio.value));
+  el.settingsAudio?.addEventListener('change', () => setKeepAudio(el.settingsAudio.value));
+
   el.settingsPreview?.addEventListener('change', () => {
     state.previewQuality = ['high', 'balanced'].includes(el.settingsPreview.value) ? el.settingsPreview.value : 'auto';
     if (state.source && state.renderer) {
@@ -2303,6 +2766,7 @@ function boot() {
 
   bindEvents();
   resetControlsToEmpty();
+  syncExportOptionControls();
   updateModeUI({ rerender: false });
   updateAngleUI({ rerender: false });
   updateDecayUI({ rerender: false });
