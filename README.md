@@ -45,6 +45,40 @@ Or use any static server, e.g. `npx serve .`. The studio is a standalone page; t
 
 > **Audio:** v1 writes video tracks only; audio is not muxed. The UI discloses this next to the export controls.
 
+## Command-line companion
+
+Need batch renders, headless processing, or audio muxing? The standalone **SilkFlow CLI** uses the same three modes and motion-estimation approach in a Node.js terminal tool powered by `ffmpeg`.
+
+Install it globally:
+
+```bash
+npm install -g https://github.com/renderfox5213/silkflow-cli
+```
+
+Then render a clip:
+
+```bash
+# Optical-flow motion blur at 60 fps, High quality
+silkflow clip.mp4 "optical flow" 60 high
+
+# Shutter trail at 120 fps, Master quality, WebM with audio
+silkflow clip.mp4 shutter trail 120 master --format webm
+
+# Native-cadence linear blend
+silkflow clip.mp4 "linear blend" high
+```
+
+Requires Node.js 18+ and `ffmpeg`/`ffprobe`. See the [CLI repository](https://github.com/renderfox5213/silkflow-cli) for all modes, quality presets, options, and examples.
+
+| | Browser studio | SilkFlow CLI |
+| --- | --- | --- |
+| Runs in | Browser (WebCodecs + WebGL2) | Terminal (Node.js + ffmpeg) |
+| Workflow | Live preview, split compare, scrub, export | Headless file-to-file render |
+| Modes | Linear blend, optical flow, shutter trail | Linear blend, optical flow, shutter trail |
+| Audio | Video-only export in v1 | Source audio preserved by default (`--mute` to drop) |
+| Output | MP4 / WebM download | MP4 / WebM file on disk |
+| Best for | Interactive grading and preview | Batch jobs, long clips, scripted pipelines |
+
 ## Using the studio
 
 1. Open [studio.html](./studio.html), then drop in an MP4/WebM/MOV (or click **Demo clip** to synthesise a motion-rich clip locally — **Try a demo clip** on the landing page opens `studio.html?demo=1` and generates it automatically).
@@ -53,6 +87,26 @@ Or use any static server, e.g. `npx serve .`. The studio is a standalone page; t
 4. Choose a **Blend mode** and tune the shutter angle (and decay, in trail mode).
 5. Press **Play** for a live preview of interpolated frames, drag the **timeline** to scrub, and toggle **Split view** to compare with the original.
 6. Use the top **File** menu to open, demo, export or close a project, and **Settings** to set export quality (Compact / High / Master), export resolution (Original / 75% / 50%) and viewer quality. Pick **WebM** or **MP4** in Output, then hit **Export video**. Export stays disabled while sub-frames are 0 (no new frames would be created). While rendering, a render window takes focus, blocks the workspace behind it and shows progress, phase and live ETA. Cancel any time — nothing is saved. Completed downloads start automatically and remain available through **Save again**.
+
+### Export quality and resolution
+
+Open **Settings** (top menu bar) or use the **Output** panel in the inspector to choose how the exported file is encoded. Quality and resolution affect export only; **Viewer quality** controls preview rendering and never changes the delivered file.
+
+| Quality | Internal value | Target bitrate | Notes |
+| --- | --- | --- | --- |
+| Compact | `standard` | `0.05 × width × height × outputFps` | Smallest files; good for quick drafts |
+| High | `high` | `0.09 × width × height × outputFps` | Default balance of size and detail |
+| Master | `master` | `0.16 × width × height × outputFps` | Highest bitrate for detailed footage |
+
+Target bitrate is clamped to 1–80 Mbps after resolution scaling.
+
+| Resolution | Scale | Effect |
+| --- | --- | --- |
+| Original | 100% | Keep source dimensions |
+| 75% | 0.75× | Smaller file and faster render; bitrate scales with pixel area |
+| 50% | 0.5× | Draft-friendly output; bitrate scales with pixel area |
+
+Exported dimensions are rounded to even numbers for broad codec compatibility. The live deliverable summary in the Output panel updates with the chosen format, codec, quality, and resolution percentage.
 
 ### Keyboard shortcuts
 
@@ -161,6 +215,14 @@ At 180° and 2× interpolation, `uShutter = 0.25`: the exposure spans a quarter 
 5. Cancellation via **Cancel render** aborts the loop; `finally` closes any in-flight frame, closes the encoder, disposes the export renderer, and tears down the off-screen video.
 
 ETA logic: before export, a preflight estimate is derived from frame counts, mode, container and quality. During export, progress after each encoded frame gives a smoothed remaining-time estimate from elapsed time, shown in the render window's status row and ETA badge.
+
+## Troubleshooting
+
+- **Export is disabled** — the clip has 0 sub-frames, so no new frames would be created. Raise **Target output FPS** or the sub-frame stepper first.
+- **MP4 export is unavailable** — your browser build does not expose an H.264 `VideoEncoder`. Export WebM, or use a Chromium build with H.264 support.
+- **Exported file has no audio** — browser exports are video-only in v1. For audio and batch jobs, use the [SilkFlow CLI](https://github.com/renderfox5213/silkflow-cli).
+- **Preview feels slow** — lower **Viewer quality** in Settings, or export at 75% / 50% resolution.
+- **WebGL2 is unavailable** — SilkFlow falls back to Canvas 2D for preview and export; export still needs WebCodecs.
 
 ## Privacy
 
